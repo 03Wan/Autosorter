@@ -8,7 +8,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt, pyqtSignal, QPoint
 from PyQt6.QtGui import QGuiApplication, QIcon
 
-from ui import get_current_theme, apply_theme, get_app_icon_path, FONT_TITLE, FONT_SUBTITLE, BUTTON_HEIGHT
+from ui import get_current_theme, apply_theme, get_app_icon_path, FONT_TITLE, FONT_SUBTITLE, BUTTON_HEIGHT, animate_minimize
 
 def _history_stylesheet(theme: dict) -> str:
     return f"""
@@ -112,11 +112,18 @@ class HistoryDialog(QDialog):
         super().__init__(parent)
         self.db = db
         self._all_history: list[dict] = []
+        self._embedded_mode = False
         self._dragging = False
         self._drag_offset = QPoint()
         self.init_ui()
         self.refresh_data()
         self._center()
+
+    def set_embedded_mode(self, embedded: bool):
+        self._embedded_mode = embedded
+
+    def refresh_theme(self):
+        self.setStyleSheet(_history_stylesheet(get_current_theme()))
 
     def init_ui(self):
         self.setWindowTitle("Autosorter - 历史记录")
@@ -155,7 +162,7 @@ class HistoryDialog(QDialog):
         self.btn_min.setFixedSize(40, 34)
         self.btn_max.setFixedSize(40, 34)
         self.btn_close_win.setFixedSize(40, 34)
-        self.btn_min.clicked.connect(self.showMinimized)
+        self.btn_min.clicked.connect(lambda: animate_minimize(self))
         self.btn_max.clicked.connect(self._toggle_max_restore)
         self.btn_close_win.clicked.connect(self.close)
         header_bar.addWidget(self.btn_min)
@@ -349,6 +356,9 @@ class HistoryDialog(QDialog):
             self.showMaximized()
 
     def mousePressEvent(self, event):
+        if self._embedded_mode:
+            super().mousePressEvent(event)
+            return
         if event.button() == Qt.MouseButton.LeftButton:
             pos = event.position().toPoint()
             if pos.y() <= 64:
@@ -357,6 +367,9 @@ class HistoryDialog(QDialog):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
+        if self._embedded_mode:
+            super().mouseMoveEvent(event)
+            return
         if self._dragging and event.buttons() & Qt.MouseButton.LeftButton and not self.isMaximized():
             global_pos = event.globalPosition().toPoint()
             self.move(global_pos - self._drag_offset)

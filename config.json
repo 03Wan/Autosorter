@@ -1,12 +1,19 @@
 {
   "onboarding_done": true,
   "watch_dirs": [
-    "C:\\Users\\王波\\Downloads"
+    "C:\\Users\\王波\\Downloads",
+    "D:\\桌面",
+    "D:\\文档"
   ],
   "llm": {
     "provider": "openai",
-    "api_key": "YOUR_API_KEY",
+    "api_key": "",
     "base_url": "https://api.openai.com/v1",
     "model": "gpt-4o-mini"
-  }
+  },
+  "startup": {
+    "enabled": false,
+    "create_shortcut": false
+  },
+  "initialized_by_user": true
 }

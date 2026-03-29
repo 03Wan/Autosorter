@@ -1,9 +1,38 @@
 import os
+import sys
+import shutil
 import configparser
 import logging
 
-# config.ini 放在软件同目录下
-CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.ini")
+
+def get_app_data_dir() -> str:
+    """返回用户级持久数据目录（用于跨版本保留配置与状态）。"""
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+        path = os.path.join(base, "Autosorter")
+    else:
+        path = os.path.join(os.path.expanduser("~"), ".autosorter")
+    os.makedirs(path, exist_ok=True)
+    return path
+
+def _config_base_dir() -> str:
+    if getattr(sys, "frozen", False):
+        app_dir = get_app_data_dir()
+        # 兼容升级：首次迁移时把旧目录中的 config.ini 带过去，避免重复向导。
+        legacy_dir = os.path.dirname(os.path.abspath(sys.executable))
+        legacy_cfg = os.path.join(legacy_dir, "config.ini")
+        new_cfg = os.path.join(app_dir, "config.ini")
+        if os.path.exists(legacy_cfg) and not os.path.exists(new_cfg):
+            try:
+                shutil.copy2(legacy_cfg, new_cfg)
+            except Exception as e:
+                logging.warning(f"迁移旧配置失败（将继续使用新目录）: {e}")
+        return app_dir
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+# config.ini 放在软件同目录下（打包后为 exe 同目录）
+CONFIG_FILE = os.path.join(_config_base_dir(), "config.ini")
 
 DEFAULT_CONFIG = {
     "monitor": {

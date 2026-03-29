@@ -1,12 +1,14 @@
 import sys
 import os
 import json
+import shutil
+import subprocess
 import logging
 from typing import Optional
 
-from PyQt6.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QStyle
+from PyQt6.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QStyle, QDialog, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTabWidget, QPushButton, QTabBar
 from PyQt6.QtGui import QAction, QIcon
-from PyQt6.QtCore import Qt, QObject, pyqtSignal, QTimer, QLockFile, QDir
+from PyQt6.QtCore import Qt, QObject, pyqtSignal, QTimer, QLockFile, QDir, QPoint
 
 import config as cfg
 from watcher import start_watcher, stop_watcher
@@ -27,7 +29,19 @@ logging.basicConfig(
     datefmt='%Y-%m-%d %H:%M:%S'
 )
 
-RUNTIME_CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
+APP_VERSION = "1.2.0"
+
+
+def _runtime_base_dir() -> str:
+    if getattr(sys, "frozen", False):
+        return cfg.get_app_data_dir()
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+RUNTIME_CONFIG_FILE = os.path.join(_runtime_base_dir(), "config.json")
+USER_INIT_MARKER_FILE = os.path.join(_runtime_base_dir(), ".autosorter_user_initialized")
+SHOW_ALL_SIGNAL_FILE = os.path.join(QDir.tempPath(), "Autosorter.show_all.signal")
+INSTALLED_EXE_FILE = os.path.join(_runtime_base_dir(), "Autosorter.exe")
 _single_instance_lock: Optional[QLockFile] = None
 
 
@@ -40,6 +54,27 @@ def resource_path(relative_path):
         base_path = os.path.dirname(os.path.abspath(__file__))
 
     return os.path.join(base_path, relative_path)
+
+
+def ensure_installed_executable() -> bool:
+    """Windows 打包版：首次从下载目录运行时自动落地到固定目录并覆盖旧版本。"""
+    if not getattr(sys, "frozen", False) or sys.platform != "win32":
+        return False
+
+    current_exe = os.path.abspath(sys.executable)
+    target_exe = os.path.abspath(INSTALLED_EXE_FILE)
+
+    if os.path.normcase(current_exe) == os.path.normcase(target_exe):
+        return False
+
+    try:
+        os.makedirs(os.path.dirname(target_exe), exist_ok=True)
+        shutil.copy2(current_exe, target_exe)
+        subprocess.Popen([target_exe], cwd=os.path.dirname(target_exe))
+        return True
+    except Exception as e:
+        logging.error(f"自动覆盖安装失败，将继续运行当前 exe: {e}")
+        return False
 
 
 def acquire_single_instance_lock() -> bool:
@@ -106,20 +141,37 @@ def save_runtime_config(data: dict):
         logging.error(f"保存 config.json 失败: {e}")
 
 
-def ensure_runtime_onboarding(kf: dict) -> dict:
-    """首次启动检查：若 config.json 不存在，弹出引导并生成。"""
-    if os.path.exists(RUNTIME_CONFIG_FILE):
-        return load_runtime_config()
+def has_user_initialized() -> bool:
+    return os.path.exists(USER_INIT_MARKER_FILE)
+
+
+def mark_user_initialized():
+    try:
+        with open(USER_INIT_MARKER_FILE, "w", encoding="utf-8") as f:
+            f.write("initialized")
+    except Exception as e:
+        logging.error(f"写入初始化标记失败: {e}")
+
+
+def ensure_runtime_onboarding(kf: dict) -> tuple[dict, bool]:
+    """首次启动检查：首次运行或 runtime 未完成时弹出引导。"""
+    runtime = load_runtime_config()
+    need_onboarding = (not has_user_initialized()) or cfg.is_first_run() or not runtime.get("onboarding_done") or not runtime.get("initialized_by_user")
+    if not need_onboarding:
+        return runtime, False
 
     wizard = OnboardingWizard(kf)
     if wizard.exec() == OnboardingWizard.DialogCode.Accepted and wizard.result_payload:
+        wizard.result_payload["initialized_by_user"] = True
         save_runtime_config(wizard.result_payload)
-        return wizard.result_payload
+        mark_user_initialized()
+        return wizard.result_payload, True
 
     default_watch = kf.get("Downloads", os.path.join(os.path.expanduser("~"), "Downloads"))
 
     fallback = {
-        "onboarding_done": True,
+        "onboarding_done": False,
+        "initialized_by_user": False,
         "watch_dirs": [default_watch],
         "llm": {
             "provider": "openai",
@@ -129,7 +181,7 @@ def ensure_runtime_onboarding(kf: dict) -> dict:
         },
     }
     save_runtime_config(fallback)
-    return fallback
+    return fallback, True
 
 
 def apply_runtime_startup_preferences(controller, runtime_config: dict):
@@ -158,6 +210,643 @@ class FileReadySignaler(QObject):
     file_ready = pyqtSignal(str)
 
 
+class DetachableTabBar(QTabBar):
+    detach_requested = pyqtSignal(int)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._press_index = -1
+        self._press_pos = QPoint()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._press_index = self.tabAt(event.pos())
+            self._press_pos = event.pos()
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._press_index >= 0 and (event.buttons() & Qt.MouseButton.LeftButton):
+            moved = (event.pos() - self._press_pos).manhattanLength()
+            if moved >= QApplication.startDragDistance():
+                outside = not self.rect().adjusted(-20, -20, 20, 20).contains(event.pos())
+                if outside:
+                    idx = self._press_index
+                    self._press_index = -1
+                    self.detach_requested.emit(idx)
+                    return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self._press_index = -1
+        super().mouseReleaseEvent(event)
+
+
+class DetachedTabWindow(QDialog):
+    def __init__(self, owner, tab_key: str, tab_label: str, page: QWidget):
+        super().__init__(None)
+        self.owner = owner
+        self.tab_key = tab_key
+        self.page = page
+        self._dragging = False
+        self._drag_offset = QPoint()
+        self.setWindowTitle(f"Autosorter - {tab_label}")
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
+        self.resize(980, 700)
+        if owner.windowIcon() and not owner.windowIcon().isNull():
+            self.setWindowIcon(owner.windowIcon())
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(10, 10, 10, 10)
+        outer.setSpacing(0)
+
+        self.root_card = QWidget()
+        self.root_card.setObjectName("detachedRootCard")
+        root_layout = QVBoxLayout(self.root_card)
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(0)
+
+        self.header_bar = QWidget()
+        self.header_bar.setObjectName("detachedHeaderBar")
+        self.header_bar.setFixedHeight(52)
+        hl = QHBoxLayout(self.header_bar)
+        hl.setContentsMargins(14, 0, 10, 0)
+        self.title_label = QLabel(f"  Autosorter - {tab_label}")
+        self.title_label.setStyleSheet("font-size: 16px; font-weight: 900;")
+        hl.addWidget(self.title_label)
+        hl.addStretch(1)
+
+        self.btn_min = QPushButton("−")
+        self.btn_min.setObjectName("detachedWindowBtn")
+        self.btn_close = QPushButton("×")
+        self.btn_close.setObjectName("detachedWindowBtnClose")
+        self.btn_min.clicked.connect(lambda: ui_module.animate_minimize(self))
+        self.btn_close.clicked.connect(self.close)
+        hl.addWidget(self.btn_min)
+        hl.addWidget(self.btn_close)
+
+        self.page.setParent(self.root_card)
+        root_layout.addWidget(self.header_bar)
+        root_layout.addWidget(self.page, 1)
+        outer.addWidget(self.root_card, 1)
+        self.page.show()
+
+    def refresh_theme(self):
+        theme = get_current_theme()
+        self.setStyleSheet(
+            f"""
+            QDialog {{ background: transparent; }}
+            QWidget {{
+                color: {theme['text_color']};
+                font-family: "Microsoft YaHei", "Segoe UI";
+                background: transparent;
+            }}
+            QWidget#detachedRootCard {{
+                background: {theme.get('panel_bg', theme['bg_color'])};
+                border: 1px solid {theme['border_color']};
+                border-radius: 16px;
+            }}
+            QWidget#detachedHeaderBar {{
+                background: {theme['list_select']};
+                border-top-left-radius: 16px;
+                border-top-right-radius: 16px;
+            }}
+            QPushButton#detachedWindowBtn, QPushButton#detachedWindowBtnClose {{
+                background-color: {theme['btn_bg']};
+                color: {theme['btn_text']};
+                border: 1px solid {theme['border_color']};
+                border-radius: 8px;
+                min-width: 38px;
+                max-width: 38px;
+                min-height: 30px;
+                max-height: 30px;
+                font-size: 15px;
+                font-weight: 900;
+            }}
+            QPushButton#detachedWindowBtnClose:hover {{
+                background-color: #E64553;
+                color: #FFFFFF;
+                border: 1px solid #E64553;
+            }}
+            """
+        )
+        if self.tab_key == "scan" and self.owner.scan_panel and hasattr(self.owner.scan_panel, "init_style"):
+            self.owner.scan_panel.init_style()
+        if self.tab_key == "settings" and self.owner.settings_panel and hasattr(self.owner.settings_panel, "refresh_theme"):
+            self.owner.settings_panel.refresh_theme()
+        if self.tab_key == "history" and self.owner.history_panel and hasattr(self.owner.history_panel, "refresh_theme"):
+            self.owner.history_panel.refresh_theme()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            pos = event.position().toPoint()
+            if self.header_bar.geometry().contains(pos):
+                self._dragging = True
+                self._drag_offset = pos
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._dragging and event.buttons() & Qt.MouseButton.LeftButton:
+            global_pos = event.globalPosition().toPoint()
+            self.move(global_pos - self._drag_offset)
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self._dragging = False
+        super().mouseReleaseEvent(event)
+
+    def closeEvent(self, event):
+        if self.page is not None:
+            self.owner.reattach_tab(self.tab_key, self.page)
+            self.page = None
+        super().closeEvent(event)
+
+
+class UnifiedWorkspaceWindow(QDialog):
+    """将扫描/设置/历史统一到单一窗口并通过标签切换。"""
+
+    def __init__(self, controller):
+        super().__init__()
+        self.controller = controller
+        self.settings_panel: Optional[SettingsDialog] = None
+        self.history_panel: Optional[HistoryDialog] = None
+        self.scan_panel: Optional[ScanResultDialog] = None
+        self.scan_placeholder = QLabel("暂无扫描结果。点击“扫描”后将在此页展示。")
+        self._dragging = False
+        self._drag_offset = QPoint()
+        self._tab_pages: dict[str, QWidget] = {}
+        self._detached_windows: dict[str, DetachedTabWindow] = {}
+        self._build_ui()
+        self._build_tabs()
+        self._center()
+
+    def _workspace_stylesheet(self, theme: dict) -> str:
+        return f"""
+            QDialog {{ background: transparent; }}
+            QWidget {{
+                color: {theme['text_color']};
+                font-family: "Microsoft YaHei", "Segoe UI";
+                background: transparent;
+            }}
+            #rootCard {{
+                background-color: {theme.get('panel_bg', theme['bg_color'])};
+                border: 1px solid {theme['border_color']};
+                border-radius: 18px;
+            }}
+            #headerBar {{
+                background-color: {theme['list_select']};
+                border-top-left-radius: 18px;
+                border-top-right-radius: 18px;
+            }}
+            QTabWidget::pane {{
+                border: 1px solid {theme['border_color']};
+                border-radius: 14px;
+                background: {theme.get('panel_bg', theme['bg_color'])};
+                top: -1px;
+            }}
+            QTabBar::tab {{
+                background: {theme['btn_bg']};
+                color: {theme['btn_text']};
+                border: 1px solid {theme['border_color']};
+                border-top-left-radius: 12px;
+                border-top-right-radius: 12px;
+                padding: 10px 22px;
+                margin-right: 6px;
+                min-height: 38px;
+                min-width: 118px;
+                font-size: 14px;
+                font-weight: 800;
+            }}
+            QTabBar::tab:selected {{
+                background: {theme['list_select']};
+                color: {theme['text_color']};
+            }}
+            QTabBar::close-button {{
+                image: none;
+                background: rgba(255, 255, 255, 0.18);
+                border: 1px solid {theme['border_color']};
+                border-radius: 10px;
+                width: 24px;
+                height: 24px;
+                margin-left: 8px;
+            }}
+            QTabBar::close-button:hover {{
+                background: rgba(229, 72, 77, 0.85);
+                border: 1px solid rgba(229, 72, 77, 0.95);
+            }}
+            QPushButton#tabCloseBtn {{
+                background: rgba(255, 255, 255, 0.20);
+                color: {theme['text_color']};
+                border: 1px solid {theme['border_color']};
+                border-radius: 10px;
+                min-width: 26px;
+                max-width: 26px;
+                min-height: 26px;
+                max-height: 26px;
+                padding: 0px;
+                font-size: 14px;
+                font-weight: 900;
+            }}
+            QPushButton#tabCloseBtn:hover {{
+                background: rgba(229, 72, 77, 0.90);
+                color: #FFFFFF;
+                border: 1px solid rgba(229, 72, 77, 0.95);
+            }}
+            QPushButton#windowBtn, QPushButton#windowBtnClose {{
+                background-color: {theme['btn_bg']};
+                color: {theme['btn_text']};
+                border: 1px solid {theme['border_color']};
+                border-radius: 8px;
+                min-width: 40px;
+                max-width: 40px;
+                min-height: 34px;
+                max-height: 34px;
+                font-size: 16px;
+                font-weight: 900;
+            }}
+            QPushButton#windowBtnClose:hover {{
+                background-color: #E64553;
+                color: #FFFFFF;
+                border: 1px solid #E64553;
+            }}
+            QPushButton#scanToolbarBtn {{
+                background: {theme['btn_bg']};
+                color: {theme['btn_text']};
+                border: 1px solid {theme['border_color']};
+                border-radius: 10px;
+                min-height: 44px;
+                font-size: 14px;
+                font-weight: 800;
+                padding: 0 14px;
+            }}
+            QPushButton#scanToolbarBtn:hover {{
+                background: {theme['list_select']};
+                color: {theme['text_color']};
+            }}
+            """
+
+    def _build_ui(self):
+        theme = get_current_theme()
+        self.setWindowTitle("Autosorter 工作台")
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
+        self.resize(1080, 760)
+        self.setMinimumSize(900, 640)
+        icon_path = resource_path("app.ico")
+        if os.path.exists(icon_path):
+            self.setWindowIcon(QIcon(icon_path))
+
+        self.setStyleSheet(self._workspace_stylesheet(theme))
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(10, 10, 10, 10)
+        outer.setSpacing(0)
+
+        root = QWidget()
+        root.setObjectName("rootCard")
+        root_layout = QVBoxLayout(root)
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(0)
+
+        header = QWidget()
+        self.header_bar = header
+        header.setObjectName("headerBar")
+        header.setFixedHeight(56)
+        hl = QHBoxLayout(header)
+        hl.setContentsMargins(12, 0, 10, 0)
+        title = QLabel("  Autosorter 工作台")
+        title.setStyleSheet("font-size: 20px; font-weight: 900;")
+        hl.addWidget(title)
+        hl.addStretch()
+
+        self.btn_theme = QPushButton("🌓")
+        self.btn_theme.setObjectName("windowBtn")
+        self.btn_theme.setToolTip("切换浅色/深色")
+        self.btn_theme.clicked.connect(self.controller.on_toggle_theme)
+        hl.addWidget(self.btn_theme)
+
+        self.btn_min = QPushButton("−")
+        self.btn_min.setObjectName("windowBtn")
+        self.btn_max = QPushButton("□")
+        self.btn_max.setObjectName("windowBtn")
+        self.btn_close = QPushButton("×")
+        self.btn_close.setObjectName("windowBtnClose")
+        self.btn_min.clicked.connect(lambda: ui_module.animate_minimize(self))
+        self.btn_max.clicked.connect(self._toggle_max_restore)
+        self.btn_close.clicked.connect(self.close)
+        hl.addWidget(self.btn_min)
+        hl.addWidget(self.btn_max)
+        hl.addWidget(self.btn_close)
+
+        self.tab_widget = QTabWidget()
+        self.tab_widget.setDocumentMode(True)
+        self.tab_widget.setTabPosition(QTabWidget.TabPosition.North)
+        self.tab_widget.setTabsClosable(True)
+        self.tab_widget.tabCloseRequested.connect(self._on_tab_close_requested)
+        tab_bar = DetachableTabBar(self.tab_widget)
+        tab_bar.detach_requested.connect(self.detach_tab_by_index)
+        self.tab_widget.setTabBar(tab_bar)
+
+        root_layout.addWidget(header)
+        root_layout.addWidget(self.tab_widget)
+        outer.addWidget(root)
+
+    def _make_tab_container(self):
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(10, 10, 10, 10)
+        lay.setSpacing(0)
+        return w, lay
+
+    def _build_tabs(self):
+        # 固定默认顺序：扫描 -> 历史 -> 设置
+        self._ensure_tab("scan")
+        self._ensure_tab("history")
+        self._ensure_tab("settings")
+        self._refresh_tab_close_buttons()
+
+    def _prepare_panel_for_tab(self, panel: QDialog):
+        panel.setWindowFlags(Qt.WindowType.Widget)
+        panel.setParent(self)
+        panel.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
+        self._set_panel_embedded(panel, True)
+        panel.show()
+
+    def _close_tab_from_button(self, btn):
+        bar = self.tab_widget.tabBar()
+        for i in range(self.tab_widget.count()):
+            if bar.tabButton(i, QTabBar.ButtonPosition.RightSide) is btn:
+                self._on_tab_close_requested(i)
+                break
+
+    def _refresh_tab_close_buttons(self):
+        bar = self.tab_widget.tabBar()
+        for i in range(self.tab_widget.count()):
+            existing = bar.tabButton(i, QTabBar.ButtonPosition.RightSide)
+            if isinstance(existing, QPushButton) and existing.objectName() == "tabCloseBtn":
+                continue
+            close_btn = QPushButton("×")
+            close_btn.setObjectName("tabCloseBtn")
+            close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            close_btn.setFixedSize(26, 26)
+            close_btn.clicked.connect(lambda _checked=False, b=close_btn: self._close_tab_from_button(b))
+            bar.setTabButton(i, QTabBar.ButtonPosition.RightSide, close_btn)
+
+    def _find_tab_index(self, key: str) -> int:
+        for i in range(self.tab_widget.count()):
+            w = self.tab_widget.widget(i)
+            if w and w.property("tab_key") == key:
+                return i
+        return -1
+
+    def _is_tab_detached_visible(self, key: str) -> bool:
+        win = self._detached_windows.get(key)
+        return bool(win and win.isVisible())
+
+    def _ensure_tab(self, key: str) -> int:
+        existed = self._find_tab_index(key)
+        if existed >= 0:
+            return existed
+
+        page = self._tab_pages.get(key)
+        if page is None:
+            if key == "scan":
+                page, lay = self._make_tab_container()
+
+                bar = QHBoxLayout()
+                bar.setContentsMargins(2, 2, 2, 8)
+                bar.setSpacing(8)
+                btn_scan = QPushButton("🔍 立即扫描默认目录")
+                btn_scan.clicked.connect(lambda: self.controller.scan_unclassified_files())
+                btn_scan_custom = QPushButton("📂 扫描指定文件夹")
+                btn_scan_custom.clicked.connect(self.controller.scan_custom_folder)
+                btn_scan.setObjectName("scanToolbarBtn")
+                btn_scan_custom.setObjectName("scanToolbarBtn")
+                btn_scan.setMinimumWidth(230)
+                btn_scan_custom.setMinimumWidth(210)
+                btn_scan.setMinimumHeight(44)
+                btn_scan_custom.setMinimumHeight(44)
+                self.scan_toolbar_buttons = [btn_scan, btn_scan_custom]
+                bar.addWidget(btn_scan)
+                bar.addWidget(btn_scan_custom)
+                bar.addStretch(1)
+                lay.addLayout(bar)
+
+                self.scan_layout = lay
+                self.scan_placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                self.scan_layout.addWidget(self.scan_placeholder)
+            elif key == "history":
+                self.history_panel = HistoryDialog(self.controller.db, self)
+                self.history_panel.sig_undo_records.connect(self.controller.on_undo_history_records)
+                self._prepare_panel_for_tab(self.history_panel)
+                page = self.history_panel
+            elif key == "settings":
+                self.settings_panel = SettingsDialog(self.controller.app_config, self)
+                self.settings_panel.sig_settings_changed.connect(self.controller.on_settings_changed)
+                self._prepare_panel_for_tab(self.settings_panel)
+                page = self.settings_panel
+            else:
+                page, _ = self._make_tab_container()
+
+            page.setProperty("tab_key", key)
+            self._tab_pages[key] = page
+
+        label_map = {"scan": "扫描", "history": "历史", "settings": "设置"}
+
+        if key == "scan":
+            insert_idx = 0
+        elif key == "history":
+            scan_idx = self._find_tab_index("scan")
+            insert_idx = (scan_idx + 1) if scan_idx >= 0 else 0
+        else:
+            history_idx = self._find_tab_index("history")
+            scan_idx = self._find_tab_index("scan")
+            insert_idx = (history_idx + 1) if history_idx >= 0 else ((scan_idx + 1) if scan_idx >= 0 else 0)
+
+        self.tab_widget.insertTab(insert_idx, page, label_map.get(key, key))
+        self._refresh_tab_close_buttons()
+        return self._find_tab_index(key)
+
+    def _on_tab_close_requested(self, index: int):
+        page = self.tab_widget.widget(index)
+        if not page:
+            return
+        self.tab_widget.removeTab(index)
+        if self.tab_widget.count() == 0:
+            self.close()
+            return
+        self._refresh_tab_close_buttons()
+
+    def _set_panel_embedded(self, panel, embedded: bool):
+        if not panel:
+            return
+        if hasattr(panel, "set_embedded_mode"):
+            panel.set_embedded_mode(embedded)
+        for btn_name in ("btn_min", "btn_max", "btn_close", "btn_close_win"):
+            btn = getattr(panel, btn_name, None)
+            if btn:
+                btn.setVisible(not embedded)
+
+    def _apply_embed_state_for_key(self, key: str, embedded: bool):
+        if key == "settings":
+            self._set_panel_embedded(self.settings_panel, embedded)
+        elif key == "history":
+            self._set_panel_embedded(self.history_panel, embedded)
+        elif key == "scan":
+            self._set_panel_embedded(self.scan_panel, embedded)
+
+    def _embed_dialog(self, dialog: QDialog, layout: QVBoxLayout):
+        dialog.setWindowFlags(Qt.WindowType.Widget)
+        dialog.setParent(self)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
+        self._set_panel_embedded(dialog, True)
+        layout.addWidget(dialog)
+        dialog.show()
+
+    def detach_tab_by_index(self, index: int):
+        page = self.tab_widget.widget(index)
+        if not page:
+            return
+        key = page.property("tab_key")
+        if not key:
+            return
+        if key in self._detached_windows and self._detached_windows[key].isVisible():
+            self._detached_windows[key].raise_()
+            self._detached_windows[key].activateWindow()
+            return
+
+        label_map = {"scan": "扫描", "history": "历史", "settings": "设置"}
+        self.tab_widget.removeTab(index)
+        # 拖出后保持页面本体，不再出现“界面里还有界面”
+        self._apply_embed_state_for_key(key, True)
+        win = DetachedTabWindow(self, key, label_map.get(key, key), page)
+        self._detached_windows[key] = win
+        win.refresh_theme()
+        win.show()
+
+    def reattach_tab(self, key: str, page: QWidget):
+        if self._find_tab_index(key) >= 0:
+            self._detached_windows.pop(key, None)
+            return
+        page.setParent(None)
+
+        if key == "scan":
+            insert_idx = 0
+        elif key == "history":
+            scan_idx = self._find_tab_index("scan")
+            insert_idx = (scan_idx + 1) if scan_idx >= 0 else 0
+        else:
+            history_idx = self._find_tab_index("history")
+            scan_idx = self._find_tab_index("scan")
+            insert_idx = (history_idx + 1) if history_idx >= 0 else ((scan_idx + 1) if scan_idx >= 0 else 0)
+
+        label_map = {"scan": "扫描", "history": "历史", "settings": "设置"}
+        self.tab_widget.insertTab(insert_idx, page, label_map.get(key, key))
+        self._refresh_tab_close_buttons()
+        self._apply_embed_state_for_key(key, True)
+        self._detached_windows.pop(key, None)
+
+    def refresh_theme(self):
+        theme = get_current_theme()
+        self.setStyleSheet(self._workspace_stylesheet(theme))
+        if hasattr(self, "scan_placeholder") and self.scan_placeholder:
+            self.scan_placeholder.setStyleSheet(f"font-size: 14px; color: {theme['muted_text']};")
+        if self.scan_panel and hasattr(self.scan_panel, "init_style"):
+            self.scan_panel.init_style()
+        if self.settings_panel and hasattr(self.settings_panel, "refresh_theme"):
+            self.settings_panel.refresh_theme()
+        if self.history_panel and hasattr(self.history_panel, "refresh_theme"):
+            self.history_panel.refresh_theme()
+        for win in list(self._detached_windows.values()):
+            if win and win.isVisible():
+                win.refresh_theme()
+
+    def refresh_scan_tab(self, files: list[str], source: str):
+        if not self._is_tab_detached_visible("scan"):
+            self._ensure_tab("scan")
+
+        if not hasattr(self, "scan_layout"):
+            self._ensure_tab("scan")
+
+        if not hasattr(self, "scan_layout"):
+            return
+
+        if self.scan_panel:
+            self.scan_panel.setParent(None)
+            self.scan_panel.deleteLater()
+            self.scan_panel = None
+
+        # 保留扫描按钮栏，只清理内容区（索引 1 及之后）
+        while self.scan_layout.count() > 1:
+            it = self.scan_layout.takeAt(1)
+            w = it.widget()
+            if w:
+                w.setParent(None)
+
+        if not files:
+            self.scan_placeholder = QLabel("当前没有可整理文件。")
+            self.scan_placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.scan_layout.addWidget(self.scan_placeholder)
+            self.refresh_theme()
+            return
+
+        self.scan_panel = ScanResultDialog(files, source)
+        self.scan_panel.lbl_title.setText(f"发现 {len(files)} 个可整理文件")
+        self.scan_panel.lbl_source.setText(f"扫描源：{source}")
+        self.scan_panel.sig_process_all.connect(self.controller.on_process_scanned_batch)
+        self.scan_panel.sig_delete_files.connect(self.controller.on_delete_files)
+        self.scan_panel.sig_process_by_recommendation.connect(self.controller.on_process_scanned_by_recommendation)
+        self._embed_dialog(self.scan_panel, self.scan_layout)
+        self.refresh_theme()
+
+    def open_tab(self, name: str):
+        if self._is_tab_detached_visible(name):
+            detached = self._detached_windows.get(name)
+            if detached:
+                detached.show()
+                detached.raise_()
+                detached.activateWindow()
+            return
+
+        idx = self._ensure_tab(name)
+        if idx >= 0:
+            self.tab_widget.setCurrentIndex(idx)
+        if name == "history" and self.history_panel:
+            self.history_panel.refresh_data()
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            pos = event.position().toPoint()
+            if self.header_bar.geometry().contains(pos):
+                self._dragging = True
+                self._drag_offset = pos
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._dragging and event.buttons() & Qt.MouseButton.LeftButton and not self.isMaximized():
+            global_pos = event.globalPosition().toPoint()
+            self.move(global_pos - self._drag_offset)
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self._dragging = False
+        super().mouseReleaseEvent(event)
+
+    def _center(self):
+        geo = QApplication.primaryScreen().availableGeometry()
+        self.move((geo.width() - self.width()) // 2, (geo.height() - self.height()) // 2)
+
+    def _toggle_max_restore(self):
+        if self.isMaximized():
+            self.showNormal()
+        else:
+            self.showMaximized()
+
+
 class MainController(QObject):
     def __init__(self, app_config, runtime_config: dict, watch_dirs: list[str], target_dir: str):
         super().__init__()
@@ -168,15 +857,14 @@ class MainController(QObject):
         self.ready_files = []
         self.active_toast: Optional[ToastNotification] = None
         self.success_toast: Optional[SuccessToast] = None
-        self.scan_dialog: Optional[ScanResultDialog] = None
         self.observer = None
-        self._settings_windows: list[SettingsDialog] = []
-        self._history_windows: list[HistoryDialog] = []
+        self.workspace_window: Optional[UnifiedWorkspaceWindow] = None
         self.db = HabitDatabase()
 
         self.executor = FileExecutor(target_dir)
         self.llm_router = self._build_llm_router()
         self.dnd_mode = False
+        self.monitoring_enabled = True
 
         buf_ms = cfg.get_buffer_ms(app_config)
         self.buffer_timer = QTimer(self)
@@ -186,6 +874,10 @@ class MainController(QObject):
 
         self.signaler = FileReadySignaler()
         self.signaler.file_ready.connect(self.on_file_arrived_in_main_thread)
+
+        self.show_all_signal_timer = QTimer(self)
+        self.show_all_signal_timer.setInterval(800)
+        self.show_all_signal_timer.timeout.connect(self._consume_show_all_signal)
 
         self.startup_key_path = r"Software\Microsoft\Windows\CurrentVersion\Run"
         self.app_name = "Autosorter"
@@ -239,91 +931,128 @@ class MainController(QObject):
             self.tray_icon.setIcon(QIcon(icon_path))
         else:
             self.tray_icon.setIcon(QApplication.style().standardIcon(QStyle.StandardPixmap.SP_DriveHDIcon))
-        self.tray_icon.setToolTip("Autosorter 智能引擎")
+        self.tray_icon.setToolTip(f"Autosorter v{APP_VERSION}")
 
         self.tray_menu = QMenu()
 
+        version_action = QAction(f"当前版本：v{APP_VERSION}", self)
+        version_action.setEnabled(False)
+        self.tray_menu.addAction(version_action)
+        self.tray_menu.addSeparator()
+
+        show_all_action = QAction("🪟 打开工作台", self)
+        show_all_action.triggered.connect(self.show_all_interfaces)
+        self.tray_menu.addAction(show_all_action)
+
         # 主题切换
-        self.theme_action = QAction("🌗 切换浅色/深色模式", self)
+        self.theme_action = QAction("🌗 切换主题（浅色/深色）", self)
         self.theme_action.triggered.connect(self.on_toggle_theme)
         self.tray_menu.addAction(self.theme_action)
 
         # ⚙️ 设置（Phase 2B 新增）
-        settings_action = QAction("⚙️ 打开设置", self)
-        settings_action.triggered.connect(self.open_settings)
+        settings_action = QAction("⚙️ 工作台：设置", self)
+        settings_action.triggered.connect(lambda: self.open_workspace("settings"))
         self.tray_menu.addAction(settings_action)
 
         # 📋 历史（Phase 3A 新增）
-        history_action = QAction("📋 查看归类历史记录", self)
-        history_action.triggered.connect(self.open_history)
+        history_action = QAction("📋 工作台：历史记录", self)
+        history_action.triggered.connect(lambda: self.open_workspace("history"))
         self.tray_menu.addAction(history_action)
 
         self.tray_menu.addSeparator()
 
-        scan_action = QAction("🔍 一键提取散落文件（监控中）", self)
+        scan_action = QAction("🔍 立即扫描默认目录", self)
         scan_action.triggered.connect(self.scan_unclassified_files)
         self.tray_menu.addAction(scan_action)
 
         # 📂 自定义扫描（Phase 3B 新增）
-        custom_scan_action = QAction("📂 扫描指定文件夹...", self)
+        custom_scan_action = QAction("📂 扫描指定文件夹", self)
         custom_scan_action.triggered.connect(self.scan_custom_folder)
         self.tray_menu.addAction(custom_scan_action)
 
         self.tray_menu.addSeparator()
 
-        self.dnd_action = QAction("🔕 沉浸模式（勿扰）", self)
+        self.dnd_action = QAction("🔕 勿扰模式（暂停弹窗）", self)
         self.dnd_action.setCheckable(True)
         self.dnd_action.toggled.connect(self.toggle_dnd)
         self.tray_menu.addAction(self.dnd_action)
 
+        self.monitor_action = QAction("🛰️ 目录监听：运行中", self)
+        self.monitor_action.setCheckable(True)
+        self.monitor_action.setChecked(True)
+        self.monitor_action.toggled.connect(self.toggle_monitoring)
+        self.tray_menu.addAction(self.monitor_action)
+
         self.tray_menu.addSeparator()
 
-        self.startup_action = QAction("🚀 开机静默自启", self)
+        self.startup_action = QAction("🚀 开机自动后台启动", self)
         self.startup_action.setCheckable(True)
         self.startup_action.setChecked(self.check_startup())
         self.startup_action.toggled.connect(self.toggle_startup)
         self.tray_menu.addAction(self.startup_action)
 
-        shortcut_action = QAction("📌 在桌面生成快捷入口", self)
+        shortcut_action = QAction("📌 创建桌面快捷方式", self)
         shortcut_action.triggered.connect(self.create_desktop_shortcut)
         self.tray_menu.addAction(shortcut_action)
 
         self.tray_menu.addSeparator()
 
-        quit_action = QAction("🛑 完全退出引擎", self)
+        quit_action = QAction("🛑 退出 Autosorter", self)
         quit_action.triggered.connect(self.quit_app)
         self.tray_menu.addAction(quit_action)
 
         self.update_tray_theme()
         self.tray_icon.setContextMenu(self.tray_menu)
+        self.tray_icon.activated.connect(self.on_tray_activated)
         self.tray_icon.show()
         self.tray_icon.showMessage("引擎就绪", "Autosorter 已藏居右下角，右键单击可配置！")
 
+    def on_tray_activated(self, reason):
+        if reason in (
+            QSystemTrayIcon.ActivationReason.Trigger,
+            QSystemTrayIcon.ActivationReason.DoubleClick,
+        ):
+            self.show_all_interfaces()
+
+    def show_all_interfaces(self):
+        self.open_workspace("scan")
+
+    def _consume_show_all_signal(self):
+        if not os.path.exists(SHOW_ALL_SIGNAL_FILE):
+            return
+        try:
+            os.remove(SHOW_ALL_SIGNAL_FILE)
+        except Exception:
+            pass
+        self.show_all_interfaces()
+
     # ────────────── 设置面板（Phase 2B）──────────────
 
+    def open_workspace(self, tab: str = "scan"):
+        if not self.workspace_window:
+            self.workspace_window = UnifiedWorkspaceWindow(self)
+            self.workspace_window.destroyed.connect(lambda *_args: setattr(self, "workspace_window", None))
+        self.workspace_window.open_tab(tab)
+
     def open_settings(self):
-        dlg = SettingsDialog(self.app_config)
-        dlg.sig_settings_changed.connect(self.on_settings_changed)
-        dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
-        dlg.destroyed.connect(lambda *_args, w=dlg: self._on_settings_window_destroyed(w))
-        self._settings_windows.append(dlg)
-        dlg.show()
+        self.open_workspace("settings")
 
     def on_settings_changed(self):
         """配置保存后：重启 watchdog + 同步主题"""
         saved_theme = cfg.get_theme(self.app_config)
         ui_module._current_theme_is_dark = (saved_theme == "dark")
         self.update_tray_theme()
+        if self.workspace_window:
+            self.workspace_window.refresh_theme()
 
         new_dirs = cfg.get_watch_dirs(self.app_config)
         new_buf = cfg.get_buffer_ms(self.app_config)
 
         # 热重启监控
-        if self.observer:
-            stop_watcher(self.observer)
         self.watch_dirs = new_dirs
         self.buffer_timer.setInterval(new_buf)
-        self.observer = start_watcher(self.watch_dirs, self.signaler.file_ready.emit)
+        if self.monitoring_enabled:
+            self.start_monitoring(notify=False)
 
         # 同步刷新 runtime config 与 LLM Router
         self.runtime_config = load_runtime_config()
@@ -345,27 +1074,18 @@ class MainController(QObject):
         cfg.set_theme(self.app_config, new_theme_name)
         cfg.save_config(self.app_config)
         self.update_tray_theme()
+        if self.workspace_window:
+            self.workspace_window.refresh_theme()
         self.tray_icon.showMessage("变装完毕", "全局界面样式已切换并保存！")
 
     def open_history(self):
-        dlg = HistoryDialog(self.db)
-        dlg.sig_undo_records.connect(self.on_undo_history_records)
-        dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
-        dlg.destroyed.connect(lambda *_args, w=dlg: self._on_history_window_destroyed(w))
-        self._history_windows.append(dlg)
-        dlg.show()
+        self.open_workspace("history")
 
     def _on_settings_window_destroyed(self, win):
-        try:
-            self._settings_windows.remove(win)
-        except ValueError:
-            pass
+        pass
 
     def _on_history_window_destroyed(self, win):
-        try:
-            self._history_windows.remove(win)
-        except ValueError:
-            pass
+        pass
 
     def on_undo_history_records(self, records: list[dict]):
         ok, msg = self.executor.undo_operations(records)
@@ -396,15 +1116,14 @@ class MainController(QObject):
 
         if not found_files:
             self.tray_icon.showMessage("捷报", "所有文件都整整齐齐，无需归类！")
+            if self.workspace_window:
+                self.workspace_window.refresh_scan_tab([], source_label)
             return
 
-        if self.scan_dialog:
-            self.scan_dialog.close()
-        self.scan_dialog = ScanResultDialog(found_files, source_label)
-        self.scan_dialog.sig_process_all.connect(self.on_process_scanned_batch)
-        self.scan_dialog.sig_delete_files.connect(self.on_delete_files)
-        self.scan_dialog.sig_process_by_recommendation.connect(self.on_process_scanned_by_recommendation)
-        self.scan_dialog.show()
+        self.open_workspace("scan")
+        if self.workspace_window:
+            self.workspace_window.refresh_scan_tab(found_files, source_label)
+            self.workspace_window.open_tab("scan")
 
     def scan_custom_folder(self):
         """Phase 3B: 让用户通过对话框挑选文件夹进行扫描"""
@@ -417,6 +1136,45 @@ class MainController(QObject):
 
     def toggle_dnd(self, checked: bool):
         self.dnd_mode = checked
+
+    def start_monitoring(self, notify: bool = True):
+        try:
+            if self.observer:
+                stop_watcher(self.observer)
+                self.observer = None
+            self.observer = start_watcher(self.watch_dirs, self.signaler.file_ready.emit)
+            self.monitoring_enabled = True
+            if hasattr(self, "monitor_action"):
+                self.monitor_action.blockSignals(True)
+                self.monitor_action.setChecked(True)
+                self.monitor_action.setText("🛰️ 目录监听：运行中")
+                self.monitor_action.blockSignals(False)
+            if notify:
+                self.tray_icon.showMessage("监听已开启", f"正在监控 {len(self.watch_dirs)} 个目录")
+        except Exception as e:
+            logging.error(f"开启监听失败: {e}")
+
+    def stop_monitoring(self, notify: bool = True):
+        try:
+            if self.observer:
+                stop_watcher(self.observer)
+                self.observer = None
+            self.monitoring_enabled = False
+            if hasattr(self, "monitor_action"):
+                self.monitor_action.blockSignals(True)
+                self.monitor_action.setChecked(False)
+                self.monitor_action.setText("🛰️ 目录监听：已暂停")
+                self.monitor_action.blockSignals(False)
+            if notify:
+                self.tray_icon.showMessage("监听已暂停", "已停止后台目录监听")
+        except Exception as e:
+            logging.error(f"停止监听失败: {e}")
+
+    def toggle_monitoring(self, checked: bool):
+        if checked:
+            self.start_monitoring(notify=True)
+        else:
+            self.stop_monitoring(notify=True)
 
     def on_file_arrived_in_main_thread(self, file_path: str):
         _, ext = os.path.splitext(file_path)
@@ -435,13 +1193,10 @@ class MainController(QObject):
 
         # 多文件实时捕获时进入扫描页，支持逐个勾选与按推荐分发
         if len(files) >= 2:
-            if self.scan_dialog:
-                self.scan_dialog.close()
-            self.scan_dialog = ScanResultDialog(files, "实时批量捕获")
-            self.scan_dialog.sig_process_all.connect(self.on_process_scanned_batch)
-            self.scan_dialog.sig_delete_files.connect(self.on_delete_files)
-            self.scan_dialog.sig_process_by_recommendation.connect(self.on_process_scanned_by_recommendation)
-            self.scan_dialog.show()
+            self.open_workspace("scan")
+            if self.workspace_window:
+                self.workspace_window.refresh_scan_tab(files, "实时批量捕获")
+                self.workspace_window.open_tab("scan")
             self.tray_icon.showMessage("检测到批量文件", f"共 {len(files)} 个，已进入批量分发模式")
             return
 
@@ -600,12 +1355,36 @@ class MainController(QObject):
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, self.startup_key_path, 0, winreg.KEY_SET_VALUE) as key:
                 if checked:
                     winreg.SetValueEx(key, self.app_name, 0, winreg.REG_SZ, self.real_executable_line)
+                else:
+                    try:
+                        winreg.DeleteValue(key, self.app_name)
+                    except FileNotFoundError:
+                        pass
+
+            verify_ok = self.check_startup()
+            expect_ok = bool(checked)
+            if verify_ok == expect_ok:
+                if checked:
                     self.tray_icon.showMessage("自启已开启", "下次开机将自动在后台运行。")
                 else:
-                    winreg.DeleteValue(key, self.app_name)
                     self.tray_icon.showMessage("自启已关闭", "已从开机启动项中移除。")
+                if hasattr(self, "startup_action"):
+                    self.startup_action.blockSignals(True)
+                    self.startup_action.setChecked(verify_ok)
+                    self.startup_action.blockSignals(False)
+            else:
+                if hasattr(self, "startup_action"):
+                    self.startup_action.blockSignals(True)
+                    self.startup_action.setChecked(verify_ok)
+                    self.startup_action.blockSignals(False)
+                self.tray_icon.showMessage("自启校验失败", "注册表写入状态与开关不一致，请用管理员权限重试。")
+                logging.warning(f"自启动状态回验失败：expected={expect_ok}, actual={verify_ok}")
         except Exception as e:
             logging.error(f"自启设置失败: {e}")
+            if hasattr(self, "startup_action"):
+                self.startup_action.blockSignals(True)
+                self.startup_action.setChecked(self.check_startup())
+                self.startup_action.blockSignals(False)
 
     def enable_startup_silently(self):
         """向导完成后静默开启自启"""
@@ -614,7 +1393,10 @@ class MainController(QObject):
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, self.startup_key_path, 0, winreg.KEY_SET_VALUE) as key:
                 winreg.SetValueEx(key, self.app_name, 0, winreg.REG_SZ, self.real_executable_line)
-            self.startup_action.setChecked(True)
+            if hasattr(self, "startup_action"):
+                self.startup_action.blockSignals(True)
+                self.startup_action.setChecked(self.check_startup())
+                self.startup_action.blockSignals(False)
         except Exception as e:
             logging.error(f"静默自启设置失败: {e}")
 
@@ -665,11 +1447,12 @@ class MainController(QObject):
     # ────────────── 生命周期 ──────────────
 
     def start(self):
-        self.observer = start_watcher(self.watch_dirs, self.signaler.file_ready.emit)
+        self.start_monitoring(notify=False)
+        self.show_all_signal_timer.start()
 
     def stop(self):
-        if self.observer:
-            stop_watcher(self.observer)
+        self.show_all_signal_timer.stop()
+        self.stop_monitoring(notify=False)
         if self.llm_router:
             try:
                 self.llm_router.close()
@@ -688,24 +1471,40 @@ class MainController(QObject):
 #  程序入口
 # ════════════════════════════════════
 if __name__ == "__main__":
+    if ensure_installed_executable():
+        sys.exit(0)
+
     if not acquire_single_instance_lock():
         logging.info("检测到 Autosorter 已在运行，本次启动将退出")
+        try:
+            with open(SHOW_ALL_SIGNAL_FILE, "w", encoding="utf-8") as f:
+                f.write("show_all")
+        except Exception as e:
+            logging.error(f"写入显示窗口信号失败: {e}")
         if sys.platform == "win32":
             try:
                 import ctypes
-                ctypes.windll.user32.MessageBoxW(0, "Autosorter 已在运行，请在系统托盘中查看。", "Autosorter", 0x40)
+                ctypes.windll.user32.MessageBoxW(0, "Autosorter 已在运行，已请求显示所有界面。", "Autosorter", 0x40)
             except Exception:
                 pass
         sys.exit(0)
 
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
+    app_icon = resource_path("app.ico")
+    if os.path.exists(app_icon):
+        app.setWindowIcon(QIcon(app_icon))
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Autosorter.App")
+            except Exception:
+                pass
 
     # 加载配置
     app_config = cfg.load_config()
     kf = get_user_known_folders()
-    first_runtime_boot = not os.path.exists(RUNTIME_CONFIG_FILE)
-    runtime_config = ensure_runtime_onboarding(kf)
+    runtime_config, did_onboarding = ensure_runtime_onboarding(kf)
 
     # 运行时配置中的监听目录优先
     runtime_watch_dirs = runtime_config.get("watch_dirs", []) if isinstance(runtime_config, dict) else []
@@ -736,7 +1535,7 @@ if __name__ == "__main__":
     # ────── 启动主控制器 ──────
     controller = MainController(app_config, runtime_config, watch_dirs, target_dir)
 
-    if first_runtime_boot:
+    if did_onboarding:
         apply_runtime_startup_preferences(controller, runtime_config)
 
     controller.start()

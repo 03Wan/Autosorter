@@ -2,8 +2,9 @@ import logging
 import os
 import shutil
 import subprocess
-import uuid
+import base64
 from dataclasses import dataclass
+from send2trash import send2trash
 
 from database import HabitDatabase
 from watcher import mark_path_as_processed
@@ -14,16 +15,67 @@ logging.basicConfig(
     datefmt="%Y-%m-%d %H:%M:%S",
 )
 
-# 当历史命中不足时用于本地兜底
+# 当历史命中不足时用于本地兜底（按扩展名推荐到通用业务目录）
 FALLBACK_CATEGORIES = {
-    ".sav": "毕业论文与实证数据",
-    ".dta": "毕业论文与实证数据",
-    ".xlsx": "毕业论文与实证数据",
-    ".csv": "毕业论文与实证数据",
-    ".json": "丝路智赢项目组",
-    ".yaml": "丝路智赢项目组",
+    # 文档
+    ".doc": "文档",
+    ".docx": "文档",
+    ".wps": "文档",
+    ".txt": "文档",
+    ".md": "文档",
+    ".rtf": "文档",
+    ".pdf": "文档",
+
+    # 表格/数据
+    ".xls": "表格",
+    ".xlsx": "表格",
+    ".csv": "表格",
+    ".et": "表格",
+    ".dta": "表格",
+    ".sav": "表格",
+
+    # 演示
+    ".ppt": "演示",
+    ".pptx": "演示",
+    ".dps": "演示",
+
+    # 图片
+    ".jpg": "图像与相片",
+    ".jpeg": "图像与相片",
+    ".png": "图像与相片",
+    ".gif": "图像与相片",
+    ".webp": "图像与相片",
+    ".svg": "图像与相片",
+    ".bmp": "图像与相片",
+
+    # 代码
     ".py": "技术代码",
-    ".pdf": "文献阅读",
+    ".js": "技术代码",
+    ".ts": "技术代码",
+    ".java": "技术代码",
+    ".cpp": "技术代码",
+    ".c": "技术代码",
+    ".go": "技术代码",
+    ".rs": "技术代码",
+    ".json": "技术代码",
+    ".yaml": "技术代码",
+    ".yml": "技术代码",
+
+    # 压缩包
+    ".zip": "压缩包",
+    ".rar": "压缩包",
+    ".7z": "压缩包",
+    ".tar": "压缩包",
+    ".gz": "压缩包",
+
+    # 音视频
+    ".mp3": "音视频",
+    ".wav": "音视频",
+    ".flac": "音视频",
+    ".mp4": "音视频",
+    ".mov": "音视频",
+    ".mkv": "音视频",
+    ".avi": "音视频",
 }
 
 
@@ -46,8 +98,6 @@ class FileExecutor:
         self.base_target_dir = base_target_dir
         self.history: list[ActionRecord] = []
         self.db = HabitDatabase()
-        self.undo_trash_dir = os.path.join(self.base_target_dir, ".autosorter_undo_trash")
-        os.makedirs(self.undo_trash_dir, exist_ok=True)
 
     def get_recommendation(self, file_path: str) -> tuple[str, str]:
         """
@@ -144,14 +194,50 @@ class FileExecutor:
         if len(self.history) > 10:
             self.history = self.history[-10:]
 
-    def _move_to_undo_trash(self, src_path: str) -> str:
-        """删除动作使用可回滚暂存区，保证删除也能撤销。"""
-        file_name = os.path.basename(src_path)
-        name, ext = os.path.splitext(file_name)
-        staged_name = f"{name}__{uuid.uuid4().hex[:8]}{ext}"
-        target_path = os.path.join(self.undo_trash_dir, staged_name)
-        shutil.move(src_path, target_path)
-        return target_path
+    def _restore_from_recycle_bin(self, original_path: str) -> bool:
+        """从系统回收站按原路径恢复（Windows）。"""
+        if os.path.exists(original_path):
+            return True
+        if os.name != "nt":
+            return False
+
+        original_path = os.path.abspath(original_path)
+        original_dir = os.path.dirname(original_path)
+        original_name = os.path.basename(original_path)
+
+        ps = f"""
+$target = '{original_path.replace("'", "''")}'
+$targetDir = '{original_dir.replace("'", "''")}'
+$targetName = '{original_name.replace("'", "''")}'
+$shell = New-Object -ComObject Shell.Application
+$bin = $shell.Namespace(0xA)
+$ok = $false
+foreach ($it in @($bin.Items())) {{
+  $name = $bin.GetDetailsOf($it, 0)
+  $orig = $bin.GetDetailsOf($it, 1)
+  if ($name -eq $targetName -and $orig -eq $targetDir) {{
+    foreach ($verb in @('还原','Restore','&Restore')) {{
+      try {{ $it.InvokeVerb($verb) }} catch {{}}
+      Start-Sleep -Milliseconds 120
+      if (Test-Path $target) {{ $ok = $true; break }}
+    }}
+    if ($ok) {{ break }}
+  }}
+}}
+if ($ok) {{ Write-Output 'OK' }} else {{ Write-Output 'MISS' }}
+"""
+        try:
+            encoded = base64.b64encode(ps.encode("utf-16-le")).decode("ascii")
+            result = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            return os.path.exists(original_path) or ("OK" in (result.stdout or ""))
+        except Exception as exc:
+            logging.error(f"从回收站恢复失败: {original_path}, err={exc}")
+            return False
 
     def move_files(self, file_paths: list[str], target_dir: str, action_type: str = "move") -> bool:
         """
@@ -200,18 +286,19 @@ class FileExecutor:
         return True
 
     def delete_files_to_trash(self, file_paths: list[str]) -> int:
-        """一键删除：移入可撤销暂存区（支持应用内撤销）。"""
+        """一键删除：直接移入系统回收站。"""
         deleted_pairs: list[tuple[str, str]] = []
 
         for path in file_paths:
             try:
                 if not path or not os.path.exists(path):
                     continue
-                staged_path = self._move_to_undo_trash(path)
-                self.db.record_operation(path, staged_path, "delete")
-                deleted_pairs.append((path, staged_path))
+                send2trash(path)
+                marker = "RECYCLE_BIN"
+                self.db.record_operation(path, marker, "delete")
+                deleted_pairs.append((path, marker))
             except Exception as exc:
-                logging.error(f"移入暂存区失败: {path}, err={exc}")
+                logging.error(f"删除到回收站失败: {path}, err={exc}")
 
         if deleted_pairs:
             self._push_history(ActionRecord(action_type="delete", items=deleted_pairs))
@@ -234,6 +321,16 @@ class FileExecutor:
 
         for original_src, current_target in reversed(last_action.items):
             try:
+                if last_action.action_type == "delete":
+                    if self._restore_from_recycle_bin(original_src):
+                        try:
+                            mark_path_as_processed(original_src)
+                        except Exception as pool_exc:
+                            logging.error(f"撤销删除后登记已处理池失败（不影响主流程）: {original_src}, err={pool_exc}")
+                        self.db.record_operation("RECYCLE_BIN", original_src, "undo")
+                        reverted += 1
+                    continue
+
                 if not os.path.exists(current_target):
                     continue
 
@@ -293,6 +390,25 @@ class FileExecutor:
 
             if op_type == "undo":
                 skipped += 1
+                continue
+
+            if op_type == "delete":
+                if not old_path:
+                    skipped += 1
+                    continue
+                try:
+                    if self._restore_from_recycle_bin(old_path):
+                        try:
+                            mark_path_as_processed(old_path)
+                        except Exception as pool_exc:
+                            logging.error(f"历史撤销删除登记已处理池失败（不影响主流程）: {old_path}, err={pool_exc}")
+                        self.db.record_operation("RECYCLE_BIN", old_path, "undo")
+                        reverted += 1
+                    else:
+                        skipped += 1
+                except Exception as exc:
+                    logging.error(f"历史撤销删除失败: old={old_path}, err={exc}")
+                    skipped += 1
                 continue
 
             # 仅当目标文件仍在 new_path 才能回滚

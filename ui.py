@@ -2,7 +2,7 @@ import logging
 import os
 import sys
 from send2trash import send2trash
-from PyQt6.QtCore import Qt, QPropertyAnimation, QRect, QEasingCurve, pyqtSignal, QTimer, QPoint, QSize
+from PyQt6.QtCore import Qt, QPropertyAnimation, QRect, QEasingCurve, pyqtSignal, QTimer, QPoint, QSize, QParallelAnimationGroup
 from PyQt6.QtGui import QGuiApplication, QFont, QIcon, QColor
 from PyQt6.QtSvgWidgets import QSvgWidget
 from PyQt6.QtWidgets import (
@@ -13,6 +13,7 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QPushButton,
     QLabel,
+    QLineEdit,
     QFileDialog,
     QListWidget,
     QListWidgetItem,
@@ -77,6 +78,51 @@ _current_theme_is_dark = False
 FONT_TITLE = 24
 FONT_SUBTITLE = 15
 BUTTON_HEIGHT = 44
+
+
+def animate_minimize(widget: QWidget, duration: int = 280):
+    """先执行收起动画，再最小化窗口，避免突兀跳变。"""
+    try:
+        if widget.isMinimized() or not widget.isVisible():
+            widget.showMinimized()
+            return
+        duration = max(220, duration + 80)
+        start = widget.geometry()
+        end = QRect(
+            start.x() + start.width() // 2,
+            start.y() + start.height() // 2,
+            max(1, start.width() // 8),
+            max(1, start.height() // 10),
+        )
+
+        geo_anim = QPropertyAnimation(widget, b"geometry")
+        geo_anim.setDuration(duration)
+        geo_anim.setStartValue(start)
+        geo_anim.setEndValue(end)
+        geo_anim.setEasingCurve(QEasingCurve.Type.InCubic)
+
+        opacity_anim = QPropertyAnimation(widget, b"windowOpacity")
+        opacity_anim.setDuration(duration)
+        opacity_anim.setStartValue(1.0)
+        opacity_anim.setEndValue(0.12)
+        opacity_anim.setEasingCurve(QEasingCurve.Type.InCubic)
+
+        group = QParallelAnimationGroup(widget)
+        group.addAnimation(geo_anim)
+        group.addAnimation(opacity_anim)
+
+        def _finish_minimize():
+            try:
+                widget.showMinimized()
+            finally:
+                widget.setWindowOpacity(1.0)
+
+        group.finished.connect(_finish_minimize)
+        widget._minimize_anim = group
+        group.start()
+    except Exception as exc:
+        logging.exception(f"最小化动画失败，回退系统最小化: {exc}")
+        widget.showMinimized()
 
 
 def toggle_theme():
@@ -173,9 +219,13 @@ class FramelessGlassWindow(QWidget):
         self.stay_on_top = stay_on_top
         self.tool_window = tool_window
         self.show_window_controls = show_window_controls
+        self._embedded_mode = False
         self._dragging = False
         self._drag_offset = QPoint()
         self._build_shell()
+
+    def set_embedded_mode(self, embedded: bool):
+        self._embedded_mode = embedded
 
     def _build_shell(self):
         try:
@@ -218,7 +268,7 @@ class FramelessGlassWindow(QWidget):
             self.btn_max = GlassTitleButton("□", "maximize", "最大化/还原")
             self.btn_close = GlassTitleButton("✕", "close", "关闭")
 
-            self.btn_min.clicked.connect(self.showMinimized)
+            self.btn_min.clicked.connect(lambda: animate_minimize(self))
             self.btn_max.clicked.connect(self._toggle_max_restore)
             self.btn_close.clicked.connect(self.close)
 
@@ -267,6 +317,9 @@ class FramelessGlassWindow(QWidget):
     def mousePressEvent(self, event):
         """按下时记录相对偏移，后续 move 事件基于偏移拖拽窗口。"""
         try:
+            if self._embedded_mode:
+                super().mousePressEvent(event)
+                return
             if event.button() == Qt.MouseButton.LeftButton:
                 title_rect = self.title_bar.geometry()
                 pos = event.position().toPoint()
@@ -279,6 +332,9 @@ class FramelessGlassWindow(QWidget):
 
     def mouseMoveEvent(self, event):
         try:
+            if self._embedded_mode:
+                super().mouseMoveEvent(event)
+                return
             if self._dragging and event.buttons() & Qt.MouseButton.LeftButton and not self.isMaximized():
                 global_pos = event.globalPosition().toPoint()
                 self.move(global_pos - self._drag_offset)
@@ -382,6 +438,15 @@ def _build_glass_qss(theme: dict) -> str:
         QListWidget::item:selected {{
             background: {theme['list_select']};
         }}
+        QLineEdit {{
+            background: {theme['list_bg']};
+            border: 1px solid {theme['border_color']};
+            border-radius: 10px;
+            color: {theme['text_color']};
+            padding: 6px 10px;
+            font-size: 13px;
+            selection-background-color: {theme['list_select']};
+        }}
     """
 
 
@@ -395,6 +460,7 @@ class ScanResultDialog(FramelessGlassWindow):
         self.found_files = list(found_files)
         self.source_info = source_info
         self._is_syncing = False
+        self._checked_state: dict[str, bool] = {p: True for p in self.found_files}
         self._build_ui()
         self.init_style()
         self.populate_grouped_list()
@@ -412,7 +478,8 @@ class ScanResultDialog(FramelessGlassWindow):
             self.content_layout.setContentsMargins(16, 14, 16, 14)
             self.content_layout.setSpacing(10)
 
-            self.setFixedSize(760, 620)
+            self.resize(760, 620)
+            self.setMinimumSize(640, 500)
 
             self.lbl_title = QLabel(f"发现 {len(self.found_files)} 个可整理文件")
             self.lbl_title.setStyleSheet(f"font-size: {FONT_TITLE}px; font-weight: 900;")
@@ -421,14 +488,19 @@ class ScanResultDialog(FramelessGlassWindow):
             top_actions = QHBoxLayout()
             self.lbl_source = QLabel(f"扫描源：{self.source_info}")
             self.lbl_source.setStyleSheet(f"font-size: {FONT_SUBTITLE}px; color: {theme['muted_text']};")
+            self.search_input = QLineEdit()
+            self.search_input.setPlaceholderText("搜索文件名或路径（实时筛选）")
+            self.search_input.setClearButtonEnabled(True)
+            self.search_input.textChanged.connect(self.on_search_text_changed)
             self.btn_check_all = QPushButton("全选")
             self.btn_uncheck_all = QPushButton("全不选")
+            self.search_input.setFixedHeight(36)
             self.btn_check_all.setFixedHeight(36)
             self.btn_uncheck_all.setFixedHeight(36)
             self.btn_check_all.clicked.connect(lambda: self.set_all_checked(True))
             self.btn_uncheck_all.clicked.connect(lambda: self.set_all_checked(False))
             top_actions.addWidget(self.lbl_source)
-            top_actions.addStretch()
+            top_actions.addWidget(self.search_input, 1)
             top_actions.addWidget(self.btn_check_all)
             top_actions.addWidget(self.btn_uncheck_all)
             self.content_layout.addLayout(top_actions)
@@ -464,9 +536,49 @@ class ScanResultDialog(FramelessGlassWindow):
         except Exception as exc:
             logging.exception(f"初始化扫描窗口失败: {exc}")
 
+    def set_embedded_mode(self, embedded: bool):
+        super().set_embedded_mode(embedded)
+        if embedded:
+            self.setMinimumSize(0, 0)
+            self.setMaximumSize(16777215, 16777215)
+            self.resize(900, 620)
+            if hasattr(self, "title_bar"):
+                self.title_bar.setVisible(False)
+            if hasattr(self, "blur_deco"):
+                self.blur_deco.setVisible(False)
+            if hasattr(self, "btn_cancel"):
+                self.btn_cancel.setVisible(False)
+            if hasattr(self, "content_layout"):
+                self.content_layout.setContentsMargins(10, 8, 10, 8)
+                self.content_layout.setSpacing(8)
+        else:
+            self.setMaximumSize(16777215, 16777215)
+            self.setMinimumSize(640, 500)
+            self.resize(760, 620)
+            if hasattr(self, "title_bar"):
+                self.title_bar.setVisible(True)
+            if hasattr(self, "blur_deco"):
+                self.blur_deco.setVisible(True)
+            if hasattr(self, "btn_cancel"):
+                self.btn_cancel.setVisible(True)
+            if hasattr(self, "content_layout"):
+                self.content_layout.setContentsMargins(16, 14, 16, 14)
+                self.content_layout.setSpacing(10)
+
     def init_style(self):
         try:
-            self.setStyleSheet(_build_glass_qss(get_current_theme()))
+            theme = get_current_theme()
+            self.setStyleSheet(_build_glass_qss(theme))
+            if hasattr(self, "glass_card") and self.glass_card:
+                self.glass_card.setStyleSheet(
+                    f"""
+                    #glassCard {{
+                        background: {theme.get('panel_bg', theme['bg_color'])};
+                        border: 1px solid {theme['border_color']};
+                        border-radius: 22px;
+                    }}
+                    """
+                )
         except Exception as exc:
             logging.exception(f"扫描窗口样式初始化失败: {exc}")
 
@@ -483,7 +595,7 @@ class ScanResultDialog(FramelessGlassWindow):
         try:
             self.list_widget.clear()
             groups: dict[str, list[str]] = {}
-            for path in self.found_files:
+            for path in self._get_filtered_files():
                 _, ext = os.path.splitext(path)
                 ext = ext.lower()
                 if ext in {".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".bmp"}:
@@ -519,17 +631,29 @@ class ScanResultDialog(FramelessGlassWindow):
                         | Qt.ItemFlag.ItemIsUserCheckable
                         | Qt.ItemFlag.ItemIsSelectable
                     )
-                    it.setCheckState(Qt.CheckState.Checked)
+                    checked = self._checked_state.get(fp, True)
+                    it.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
                     it.setToolTip(fp)
                     self.list_widget.addItem(it)
         except Exception as exc:
             logging.exception(f"填充扫描列表失败: {exc}")
 
+    def _get_filtered_files(self) -> list[str]:
+        keyword = self.search_input.text().strip().lower() if hasattr(self, "search_input") else ""
+        if not keyword:
+            return list(self.found_files)
+        return [p for p in self.found_files if keyword in os.path.basename(p).lower() or keyword in p.lower()]
+
+    def on_search_text_changed(self, _text: str):
+        self.populate_grouped_list()
+
     def on_item_changed(self, item):
         try:
             if self._is_syncing:
                 return
-            if item.data(Qt.ItemDataRole.UserRole):
+            file_path = item.data(Qt.ItemDataRole.UserRole)
+            if file_path:
+                self._checked_state[file_path] = item.checkState() == Qt.CheckState.Checked
                 return
 
             self._is_syncing = True
@@ -577,6 +701,9 @@ class ScanResultDialog(FramelessGlassWindow):
                 it = self.list_widget.item(i)
                 if it and (it.flags() & Qt.ItemFlag.ItemIsUserCheckable):
                     it.setCheckState(state)
+                    p = it.data(Qt.ItemDataRole.UserRole)
+                    if p:
+                        self._checked_state[p] = checked
         finally:
             self._is_syncing = False
 
@@ -633,6 +760,8 @@ class ScanResultDialog(FramelessGlassWindow):
             item.setText(f"    {os.path.basename(new_path)}")
             item.setData(Qt.ItemDataRole.UserRole, new_path)
             item.setToolTip(new_path)
+            old_checked = self._checked_state.pop(old_path, True)
+            self._checked_state[new_path] = old_checked
 
             if old_path in self.found_files:
                 idx = self.found_files.index(old_path)
@@ -663,6 +792,7 @@ class ScanResultDialog(FramelessGlassWindow):
             self.list_widget.takeItem(row)
             if file_path in self.found_files:
                 self.found_files.remove(file_path)
+            self._checked_state.pop(file_path, None)
             self.lbl_title.setText(f"发现 {len(self.found_files)} 个可整理文件")
         except Exception as exc:
             QMessageBox.warning(self, "删除失败", str(exc))
@@ -743,6 +873,8 @@ class ScanResultDialog(FramelessGlassWindow):
 
             if deleted > 0:
                 self.found_files = [p for p in self.found_files if p not in selected_paths]
+                for p in selected_paths:
+                    self._checked_state.pop(p, None)
                 self.lbl_title.setText(f"发现 {len(self.found_files)} 个可整理文件")
                 self.populate_grouped_list()
                 QMessageBox.information(self, "完成", f"已删除 {deleted} 个文件（可撤销）")

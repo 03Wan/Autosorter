@@ -1,4 +1,5 @@
 import os
+import sys
 import json
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
@@ -11,10 +12,17 @@ from PyQt6.QtGui import QGuiApplication, QIcon
 from PyQt6.QtCore import QPoint
 
 import config as cfg
-from ui import get_current_theme, get_app_icon_path, FONT_TITLE, FONT_SUBTITLE, BUTTON_HEIGHT
+from ui import get_current_theme, get_app_icon_path, FONT_TITLE, FONT_SUBTITLE, BUTTON_HEIGHT, animate_minimize
 
 
-RUNTIME_CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
+def _runtime_base_dir() -> str:
+    if getattr(sys, "frozen", False):
+        return cfg.get_app_data_dir()
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+RUNTIME_CONFIG_FILE = os.path.join(_runtime_base_dir(), "config.json")
+USER_INIT_MARKER_FILE = os.path.join(_runtime_base_dir(), ".autosorter_user_initialized")
 PROVIDERS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config", "llm_providers.json")
 
 
@@ -35,6 +43,14 @@ def _save_runtime_config(data: dict):
             json.dump(data, f, ensure_ascii=False, indent=2)
     except Exception as e:
         QMessageBox.warning(None, "保存失败", f"保存 config.json 失败: {e}")
+
+
+def _mark_user_initialized():
+    try:
+        with open(USER_INIT_MARKER_FILE, "w", encoding="utf-8") as f:
+            f.write("initialized")
+    except Exception:
+        pass
 
 
 def _load_providers() -> list[dict]:
@@ -58,14 +74,13 @@ def _default_providers() -> list[dict]:
 
 def _settings_stylesheet(theme: dict) -> str:
     is_dark = theme.get("text_color", "").upper().startswith("#EA")
-    window_bg = "#121A26" if is_dark else "#E9EEF5"
     card_bg = "#1B2432" if is_dark else "#F7FAFE"
     list_bg = "#0F1824" if is_dark else "#FFFFFF"
     selected_text = "#EAF2FF" if is_dark else "#1D2A3A"
 
     return f"""
         QDialog {{
-            background-color: {window_bg};
+            background: transparent;
         }}
         QWidget {{
             background: transparent;
@@ -75,18 +90,32 @@ def _settings_stylesheet(theme: dict) -> str:
         #rootCard {{
             background-color: {card_bg};
             border: 1px solid {theme['border_color']};
-            border-radius: 12px;
+            border-radius: 18px;
         }}
         #headerBar {{
             background-color: {theme['list_select']};
-            border-top-left-radius: 12px;
-            border-top-right-radius: 12px;
+            border-top-left-radius: 18px;
+            border-top-right-radius: 18px;
             border-bottom: 1px solid {theme['border_color']};
         }}
         #bottomBar {{
             border-top: 1px solid {theme['border_color']};
         }}
         QLabel {{ background: transparent; border: none; font-size: 13px; }}
+        QLabel#settingsTitle {{
+            font-size: {FONT_TITLE}px;
+            font-weight: 900;
+            color: {theme['text_color']};
+        }}
+        QLabel#settingsSection {{
+            font-size: {FONT_SUBTITLE}px;
+            font-weight: 900;
+            color: {theme['accent']};
+        }}
+        QLabel#settingsBodyLabel {{
+            color: {theme['text_color']};
+            font-size: 13px;
+        }}
         QLabel.section {{
             font-size: {FONT_SUBTITLE}px; font-weight: 900;
             color: {theme['accent']};
@@ -235,14 +264,23 @@ class SettingsDialog(QDialog):
         self.app_config = app_config
         self.runtime_config = _load_runtime_config()
         self.providers = _load_providers() or _default_providers()
+        self._embedded_mode = False
         self._dragging = False
         self._drag_offset = QPoint()
         self.init_ui()
         self._center()
 
+    def set_embedded_mode(self, embedded: bool):
+        self._embedded_mode = embedded
+        if hasattr(self, "header_bar"):
+            self.header_bar.setVisible(not embedded)
+
+    def refresh_theme(self):
+        self.setStyleSheet(_settings_stylesheet(get_current_theme()))
+
     def init_ui(self):
         self.setWindowTitle("Autosorter 设置")
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         icon_path = get_app_icon_path()
         if icon_path:
             self.setWindowIcon(QIcon(icon_path))
@@ -257,7 +295,7 @@ class SettingsDialog(QDialog):
         self.setStyleSheet(_settings_stylesheet(theme))
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setContentsMargins(10, 10, 10, 10)
         outer.setSpacing(0)
 
         root_card = QFrame()
@@ -268,13 +306,14 @@ class SettingsDialog(QDialog):
 
         # 标题栏
         header = QWidget()
+        self.header_bar = header
         header.setObjectName("headerBar")
         header.setFixedHeight(55)
         hl = QHBoxLayout(header)
         hl.setContentsMargins(12, 0, 10, 0)
-        title = QLabel("  设置")
-        title.setStyleSheet(f"font-size: {FONT_TITLE}px; font-weight: 900; color: {theme['text_color']}; background: transparent; border: none;")
-        hl.addWidget(title)
+        self.lbl_title = QLabel("  设置")
+        self.lbl_title.setObjectName("settingsTitle")
+        hl.addWidget(self.lbl_title)
         hl.addStretch()
         self.btn_min = QPushButton("−")
         self.btn_min.setObjectName("windowBtn")
@@ -285,7 +324,7 @@ class SettingsDialog(QDialog):
         self.btn_min.setFixedSize(40, 34)
         self.btn_max.setFixedSize(40, 34)
         self.btn_close.setFixedSize(40, 34)
-        self.btn_min.clicked.connect(self.showMinimized)
+        self.btn_min.clicked.connect(lambda: animate_minimize(self))
         self.btn_max.clicked.connect(self._toggle_max_restore)
         self.btn_close.clicked.connect(self.close)
         hl.addWidget(self.btn_min)
@@ -299,9 +338,9 @@ class SettingsDialog(QDialog):
         layout.setSpacing(16)
 
         # ---- 监控目录 ----
-        lbl1 = QLabel("监控目录")
-        lbl1.setStyleSheet(f"font-size: {FONT_SUBTITLE}px; font-weight: 900; color: {theme['accent']}; background: transparent; border: none;")
-        layout.addWidget(lbl1)
+        self.lbl_watch_dirs = QLabel("监控目录")
+        self.lbl_watch_dirs.setObjectName("settingsSection")
+        layout.addWidget(self.lbl_watch_dirs)
 
         self.list_dirs = QListWidget()
         self.list_dirs.setMinimumHeight(180)
@@ -331,47 +370,49 @@ class SettingsDialog(QDialog):
         layout.addLayout(dir_btns)
 
         # ---- 排除规则 ----
-        lbl2 = QLabel("排除规则（逗号分隔，如：.git, node_modules）")
-        lbl2.setStyleSheet(f"font-size: {FONT_SUBTITLE}px; font-weight: 900; color: {theme['accent']}; background: transparent; border: none;")
-        layout.addWidget(lbl2)
+        self.lbl_exclude = QLabel("排除规则（逗号分隔，如：.git, node_modules）")
+        self.lbl_exclude.setObjectName("settingsSection")
+        layout.addWidget(self.lbl_exclude)
         self.edit_exclude = QLineEdit(",".join(cfg.get_exclude_patterns(self.app_config)))
         layout.addWidget(self.edit_exclude)
 
         # ---- 缓冲时间 ----
         row = QHBoxLayout()
-        lbl3 = QLabel("文件缓冲时间（毫秒）：")
-        lbl3.setStyleSheet(f"background: transparent; border: none; color: {theme['text_color']};")
+        self.lbl_buffer_ms = QLabel("文件缓冲时间（毫秒）：")
+        self.lbl_buffer_ms.setObjectName("settingsBodyLabel")
         self.spin_buf = QSpinBox()
         self.spin_buf.setRange(500, 30000)
         self.spin_buf.setSingleStep(500)
         self.spin_buf.setValue(cfg.get_buffer_ms(self.app_config))
         self.spin_buf.setFixedWidth(126)
-        row.addWidget(lbl3)
+        row.addWidget(self.lbl_buffer_ms)
         row.addWidget(self.spin_buf)
         row.addStretch()
         layout.addLayout(row)
 
         # ---- 主题 ----
         row2 = QHBoxLayout()
-        lbl4 = QLabel("界面主题：")
-        lbl4.setStyleSheet(f"background: transparent; border: none; color: {theme['text_color']};")
+        self.lbl_theme = QLabel("界面主题：")
+        self.lbl_theme.setObjectName("settingsBodyLabel")
         self.combo_theme = QComboBox()
         self.combo_theme.addItems(["浅色模式", "深色模式"])
         cur_theme = cfg.get_theme(self.app_config)
         self.combo_theme.setCurrentIndex(0 if cur_theme == "light" else 1)
         self.combo_theme.setFixedWidth(200)
-        row2.addWidget(lbl4)
+        row2.addWidget(self.lbl_theme)
         row2.addWidget(self.combo_theme)
         row2.addStretch()
         layout.addLayout(row2)
 
         # ---- LLM Provider & API Key ----
-        lbl5 = QLabel("LLM 配置")
-        lbl5.setStyleSheet(f"font-size: {FONT_SUBTITLE}px; font-weight: 900; color: {theme['accent']}; background: transparent; border: none;")
-        layout.addWidget(lbl5)
+        self.lbl_llm = QLabel("LLM 配置")
+        self.lbl_llm.setObjectName("settingsSection")
+        layout.addWidget(self.lbl_llm)
 
         row3 = QHBoxLayout()
-        row3.addWidget(QLabel("提供商："))
+        self.lbl_provider = QLabel("提供商：")
+        self.lbl_provider.setObjectName("settingsBodyLabel")
+        row3.addWidget(self.lbl_provider)
         self.combo_provider = QComboBox()
         if self.providers:
             for p in self.providers:
@@ -469,7 +510,9 @@ class SettingsDialog(QDialog):
             "model": provider.get("default_model", "gpt-4o-mini"),
         }
         runtime["onboarding_done"] = True
+        runtime["initialized_by_user"] = True
         _save_runtime_config(runtime)
+        _mark_user_initialized()
 
         cfg.save_config(self.app_config)
         self.sig_settings_changed.emit()
@@ -486,6 +529,9 @@ class SettingsDialog(QDialog):
             self.showMaximized()
 
     def mousePressEvent(self, event):
+        if self._embedded_mode:
+            super().mousePressEvent(event)
+            return
         if event.button() == Qt.MouseButton.LeftButton:
             pos = event.position().toPoint()
             if pos.y() <= 55:
@@ -494,6 +540,9 @@ class SettingsDialog(QDialog):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
+        if self._embedded_mode:
+            super().mouseMoveEvent(event)
+            return
         if self._dragging and event.buttons() & Qt.MouseButton.LeftButton and not self.isMaximized():
             global_pos = event.globalPosition().toPoint()
             self.move(global_pos - self._drag_offset)

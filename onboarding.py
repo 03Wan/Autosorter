@@ -10,9 +10,22 @@ from PyQt6.QtCore import Qt, pyqtSignal, QPoint
 from PyQt6.QtGui import QFont, QGuiApplication, QIcon
 
 from ui import get_current_theme, get_app_icon_path, FONT_TITLE, FONT_SUBTITLE, BUTTON_HEIGHT
+from ui import animate_minimize
 
 
-RUNTIME_CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
+def _runtime_base_dir() -> str:
+    if getattr(sys, "frozen", False):
+        if sys.platform == "win32":
+            base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+            path = os.path.join(base, "Autosorter")
+        else:
+            path = os.path.join(os.path.expanduser("~"), ".autosorter")
+        os.makedirs(path, exist_ok=True)
+        return path
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+RUNTIME_CONFIG_FILE = os.path.join(_runtime_base_dir(), "config.json")
 PROVIDERS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config", "llm_providers.json")
 
 
@@ -408,7 +421,7 @@ class OnboardingWizard(QDialog):
         self.btn_min.setFixedSize(40, 34)
         self.btn_max.setFixedSize(40, 34)
         self.btn_close.setFixedSize(40, 34)
-        self.btn_min.clicked.connect(self.showMinimized)
+        self.btn_min.clicked.connect(lambda: animate_minimize(self))
         self.btn_max.clicked.connect(self._toggle_max_restore)
         self.btn_close.clicked.connect(self.close)
         h_layout.addWidget(self.btn_min)
