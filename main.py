@@ -6,7 +6,7 @@ from typing import Optional
 
 from PyQt6.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QStyle
 from PyQt6.QtGui import QAction, QIcon
-from PyQt6.QtCore import Qt, QObject, pyqtSignal, QTimer
+from PyQt6.QtCore import Qt, QObject, pyqtSignal, QTimer, QLockFile, QDir
 
 import config as cfg
 from watcher import start_watcher, stop_watcher
@@ -15,7 +15,7 @@ from ui import (ToastNotification, SuccessToast, ScanResultDialog,
                 _current_theme_is_dark, DARK_THEME, LIGHT_THEME)
 import ui as ui_module
 from executor import FileExecutor
-from onboarding import QuickOnboardingDialog
+from onboarding import OnboardingWizard
 from settings_dialog import SettingsDialog
 from history_dialog import HistoryDialog
 from database import HabitDatabase
@@ -28,6 +28,7 @@ logging.basicConfig(
 )
 
 RUNTIME_CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
+_single_instance_lock: Optional[QLockFile] = None
 
 
 def resource_path(relative_path):
@@ -39,6 +40,20 @@ def resource_path(relative_path):
         base_path = os.path.abspath(".")
 
     return os.path.join(base_path, relative_path)
+
+
+def acquire_single_instance_lock() -> bool:
+    """防止重复运行：同一用户会话仅允许一个 Autosorter 实例。"""
+    global _single_instance_lock
+
+    lock_path = os.path.join(QDir.tempPath(), "Autosorter.instance.lock")
+    lock = QLockFile(lock_path)
+    lock.setStaleLockTime(0)
+    if not lock.tryLock(100):
+        return False
+
+    _single_instance_lock = lock
+    return True
 
 
 def get_user_known_folders():
@@ -96,11 +111,12 @@ def ensure_runtime_onboarding(kf: dict) -> dict:
     if os.path.exists(RUNTIME_CONFIG_FILE):
         return load_runtime_config()
 
+    wizard = OnboardingWizard(kf)
+    if wizard.exec() == OnboardingWizard.DialogCode.Accepted and wizard.result_payload:
+        save_runtime_config(wizard.result_payload)
+        return wizard.result_payload
+
     default_watch = kf.get("Downloads", os.path.join(os.path.expanduser("~"), "Downloads"))
-    dlg = QuickOnboardingDialog(default_watch_dir=default_watch)
-    if dlg.exec() == QuickOnboardingDialog.DialogCode.Accepted and dlg.result_payload:
-        save_runtime_config(dlg.result_payload)
-        return dlg.result_payload
 
     fallback = {
         "onboarding_done": True,
@@ -114,6 +130,28 @@ def ensure_runtime_onboarding(kf: dict) -> dict:
     }
     save_runtime_config(fallback)
     return fallback
+
+
+def apply_runtime_startup_preferences(controller, runtime_config: dict):
+    """消费引导页启动偏好，仅在首次完成引导后执行一次。"""
+    if not isinstance(runtime_config, dict):
+        return
+
+    startup_cfg = runtime_config.get("startup", {})
+    if not isinstance(startup_cfg, dict):
+        return
+
+    try:
+        if startup_cfg.get("enabled"):
+            controller.enable_startup_silently()
+
+        if startup_cfg.get("create_shortcut"):
+            controller.create_desktop_shortcut()
+            startup_cfg["create_shortcut"] = False
+            runtime_config["startup"] = startup_cfg
+            save_runtime_config(runtime_config)
+    except Exception as e:
+        logging.error(f"应用引导启动偏好失败: {e}")
 
 
 class FileReadySignaler(QObject):
@@ -132,6 +170,9 @@ class MainController(QObject):
         self.success_toast: Optional[SuccessToast] = None
         self.scan_dialog: Optional[ScanResultDialog] = None
         self.observer = None
+        self._settings_windows: list[SettingsDialog] = []
+        self._history_windows: list[HistoryDialog] = []
+        self.db = HabitDatabase()
 
         self.executor = FileExecutor(target_dir)
         self.llm_router = self._build_llm_router()
@@ -203,7 +244,7 @@ class MainController(QObject):
         self.tray_menu = QMenu()
 
         # 主题切换
-        self.theme_action = QAction("🌗 切换日间/暗夜模式", self)
+        self.theme_action = QAction("🌗 切换浅色/深色模式", self)
         self.theme_action.triggered.connect(self.on_toggle_theme)
         self.tray_menu.addAction(self.theme_action)
 
@@ -263,7 +304,10 @@ class MainController(QObject):
     def open_settings(self):
         dlg = SettingsDialog(self.app_config)
         dlg.sig_settings_changed.connect(self.on_settings_changed)
-        dlg.exec()
+        dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        dlg.destroyed.connect(lambda *_args, w=dlg: self._on_settings_window_destroyed(w))
+        self._settings_windows.append(dlg)
+        dlg.show()
 
     def on_settings_changed(self):
         """配置保存后：重启 watchdog + 同步主题"""
@@ -304,9 +348,29 @@ class MainController(QObject):
         self.tray_icon.showMessage("变装完毕", "全局界面样式已切换并保存！")
 
     def open_history(self):
-        db = HabitDatabase()
-        dlg = HistoryDialog(db)
-        dlg.exec()
+        dlg = HistoryDialog(self.db)
+        dlg.sig_undo_records.connect(self.on_undo_history_records)
+        dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        dlg.destroyed.connect(lambda *_args, w=dlg: self._on_history_window_destroyed(w))
+        self._history_windows.append(dlg)
+        dlg.show()
+
+    def _on_settings_window_destroyed(self, win):
+        try:
+            self._settings_windows.remove(win)
+        except ValueError:
+            pass
+
+    def _on_history_window_destroyed(self, win):
+        try:
+            self._history_windows.remove(win)
+        except ValueError:
+            pass
+
+    def on_undo_history_records(self, records: list[dict]):
+        ok, msg = self.executor.undo_operations(records)
+        title = "撤销完成" if ok else "撤销失败"
+        self.tray_icon.showMessage(title, msg)
 
     # ────────────── 扫描 ──────────────
 
@@ -316,11 +380,7 @@ class MainController(QObject):
         source_label = target_dir if target_dir else "所有默认监控目录"
         
         logging.info(f"启动全面文件扫描: {source_label}")
-        valid_exts = {
-            '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
-            '.pdf', '.wps', '.et', '.dps',
-            '.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp', '.svg'
-        }
+        valid_exts = cfg.get_allowed_extensions(self.app_config)
         exclude = set(cfg.get_exclude_patterns(self.app_config))
 
         found_files = []
@@ -342,6 +402,8 @@ class MainController(QObject):
             self.scan_dialog.close()
         self.scan_dialog = ScanResultDialog(found_files, source_label)
         self.scan_dialog.sig_process_all.connect(self.on_process_scanned_batch)
+        self.scan_dialog.sig_delete_files.connect(self.on_delete_files)
+        self.scan_dialog.sig_process_by_recommendation.connect(self.on_process_scanned_by_recommendation)
         self.scan_dialog.show()
 
     def scan_custom_folder(self):
@@ -357,6 +419,10 @@ class MainController(QObject):
         self.dnd_mode = checked
 
     def on_file_arrived_in_main_thread(self, file_path: str):
+        _, ext = os.path.splitext(file_path)
+        allowed_exts = cfg.get_allowed_extensions(self.app_config)
+        if ext and ext.lower() not in allowed_exts:
+            return
         logging.info(f"队列收容: {file_path}")
         self.ready_files.append(file_path)
         self.buffer_timer.start()
@@ -367,6 +433,18 @@ class MainController(QObject):
         files = self.ready_files.copy()
         self.ready_files.clear()
 
+        # 多文件实时捕获时进入扫描页，支持逐个勾选与按推荐分发
+        if len(files) >= 2:
+            if self.scan_dialog:
+                self.scan_dialog.close()
+            self.scan_dialog = ScanResultDialog(files, "实时批量捕获")
+            self.scan_dialog.sig_process_all.connect(self.on_process_scanned_batch)
+            self.scan_dialog.sig_delete_files.connect(self.on_delete_files)
+            self.scan_dialog.sig_process_by_recommendation.connect(self.on_process_scanned_by_recommendation)
+            self.scan_dialog.show()
+            self.tray_icon.showMessage("检测到批量文件", f"共 {len(files)} 个，已进入批量分发模式")
+            return
+
         if self.active_toast:
             self.active_toast.close()
 
@@ -376,8 +454,31 @@ class MainController(QObject):
         toast.sig_move_to_rec.connect(self.on_perform_move)
         toast.sig_move_to_new.connect(self.on_perform_new_folder)
         toast.sig_delete.connect(self.on_delete_files)
-        toast.sig_llm_request.connect(self.on_llm_request_from_toast)
+        toast.sig_llm_request.connect(lambda file_path, t=toast: self._request_llm_recommendation_async(file_path, t))
         toast.show()
+
+    def on_process_scanned_by_recommendation(self, files: list[str]):
+        if not files:
+            return
+
+        bucket: dict[str, list[str]] = {}
+        for fp in files:
+            if not fp or not os.path.exists(fp):
+                continue
+            rec_path, _, _ = self.executor.get_recommendation_with_confidence(fp)
+            target = rec_path if rec_path else os.path.join(self.target_dir, "其他归档")
+            bucket.setdefault(target, []).append(fp)
+
+        moved_total = 0
+        for target_dir, fps in bucket.items():
+            if self.executor.move_files(fps, target_dir, action_type="move"):
+                moved_total += len(fps)
+
+        if moved_total > 0:
+            self.show_success_toast()
+            self.tray_icon.showMessage("自动分发完成", f"已按推荐分发 {moved_total} 个文件到不同目录")
+        else:
+            self.tray_icon.showMessage("处理失败", "未成功自动分发，文件可能已不存在或被占用")
 
     def on_llm_request_from_toast(self, file_path: str):
         toast = self.active_toast
@@ -388,6 +489,12 @@ class MainController(QObject):
     def _request_llm_recommendation_async(self, file_path: str, toast: ToastNotification):
         if not self.llm_router:
             toast.mark_llm_request_failed("LLM 未启用，请在设置中配置 API Key")
+            return
+
+        llm_cfg = self.runtime_config.get("llm", {}) if isinstance(self.runtime_config, dict) else {}
+        api_key = (llm_cfg.get("api_key", "") if isinstance(llm_cfg, dict) else "").strip()
+        if not api_key or api_key == "YOUR_API_KEY":
+            toast.mark_llm_request_failed("未配置有效 API Key，请先在设置中填写")
             return
 
         folder_candidates = self.executor.get_llm_folder_candidates()
@@ -424,11 +531,15 @@ class MainController(QObject):
     def on_perform_move(self, files, target_path):
         if self.executor.move_files(files, target_path, action_type="move"):
             self.show_success_toast()
+        else:
+            self.tray_icon.showMessage("处理失败", "未成功归类，文件可能已不存在或被占用")
 
     def on_perform_new_folder(self, files, new_dir):
         if self.executor.move_files(files, new_dir, action_type="new"):
             self.show_success_toast()
             self.open_explorer(new_dir)
+        else:
+            self.tray_icon.showMessage("处理失败", "未成功移动到目标目录，文件可能已不存在或被占用")
 
     def on_process_scanned_batch(self, files, target_path):
         if not files: return
@@ -436,6 +547,8 @@ class MainController(QObject):
             self.show_success_toast()
             self.tray_icon.showMessage("功德圆满", f"已将 {len(files)} 个散落文件收编！")
             self.open_explorer(target_path)
+        else:
+            self.tray_icon.showMessage("处理失败", "批量归类未成功，文件可能已不存在或被占用")
 
     def on_delete_files(self, files):
         """承接 UI 删除信号：统一由执行层移入回收站并写入历史。"""
@@ -445,7 +558,9 @@ class MainController(QObject):
         deleted_count = self.executor.delete_files_to_trash(files)
 
         if deleted_count > 0:
-            self.tray_icon.showMessage("已移入回收站", f"共记录 {deleted_count} 条删除历史")
+            self.tray_icon.showMessage("已删除（可撤销）", f"共记录 {deleted_count} 条删除历史")
+        else:
+            self.tray_icon.showMessage("删除失败", "没有成功删除任何文件，可能文件已不存在或被占用")
 
     def open_explorer(self, path):
         try:
@@ -573,12 +688,23 @@ class MainController(QObject):
 #  程序入口
 # ════════════════════════════════════
 if __name__ == "__main__":
+    if not acquire_single_instance_lock():
+        logging.info("检测到 Autosorter 已在运行，本次启动将退出")
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                ctypes.windll.user32.MessageBoxW(0, "Autosorter 已在运行，请在系统托盘中查看。", "Autosorter", 0x40)
+            except Exception:
+                pass
+        sys.exit(0)
+
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
 
     # 加载配置
     app_config = cfg.load_config()
     kf = get_user_known_folders()
+    first_runtime_boot = not os.path.exists(RUNTIME_CONFIG_FILE)
     runtime_config = ensure_runtime_onboarding(kf)
 
     # 运行时配置中的监听目录优先
@@ -609,6 +735,9 @@ if __name__ == "__main__":
 
     # ────── 启动主控制器 ──────
     controller = MainController(app_config, runtime_config, watch_dirs, target_dir)
+
+    if first_runtime_boot:
+        apply_runtime_startup_preferences(controller, runtime_config)
 
     controller.start()
 

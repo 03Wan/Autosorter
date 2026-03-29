@@ -2,12 +2,13 @@ import logging
 import os
 import sys
 from send2trash import send2trash
-from PyQt6.QtCore import Qt, QPropertyAnimation, QRect, QEasingCurve, pyqtSignal, QTimer, QPoint
+from PyQt6.QtCore import Qt, QPropertyAnimation, QRect, QEasingCurve, pyqtSignal, QTimer, QPoint, QSize
 from PyQt6.QtGui import QGuiApplication, QFont, QIcon, QColor
 from PyQt6.QtSvgWidgets import QSvgWidget
 from PyQt6.QtWidgets import (
     QApplication,
     QWidget,
+    QDialog,
     QVBoxLayout,
     QHBoxLayout,
     QPushButton,
@@ -25,8 +26,8 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(
 
 # ==================== 主题定义（保留外部兼容） ====================
 DARK_THEME = {
-    "bg_color": "rgba(20, 24, 34, 150)",
-    "panel_bg": "rgba(28, 34, 48, 165)",
+    "bg_color": "rgba(20, 24, 34, 235)",
+    "panel_bg": "rgba(28, 34, 48, 238)",
     "text_color": "#EAF2FF",
     "muted_text": "#B9C7E6",
     "border_color": "rgba(255, 255, 255, 55)",
@@ -37,6 +38,8 @@ DARK_THEME = {
     "btn_bg": "rgba(255, 255, 255, 45)",
     "btn_hover": "rgba(255, 255, 255, 65)",
     "btn_text": "#F3F8FF",
+    "btn_cancel_bg": "rgba(255, 255, 255, 28)",
+    "btn_cancel_txt": "#C8D4EE",
     "list_bg": "rgba(15, 21, 32, 140)",
     "list_hover": "rgba(255, 255, 255, 40)",
     "list_select": "rgba(122, 215, 255, 95)",
@@ -46,8 +49,8 @@ DARK_THEME = {
 }
 
 LIGHT_THEME = {
-    "bg_color": "rgba(232, 240, 252, 150)",
-    "panel_bg": "rgba(255, 255, 255, 175)",
+    "bg_color": "rgba(232, 240, 252, 235)",
+    "panel_bg": "rgba(255, 255, 255, 240)",
     "text_color": "#1D2A3A",
     "muted_text": "#50617A",
     "border_color": "rgba(255, 255, 255, 180)",
@@ -58,6 +61,8 @@ LIGHT_THEME = {
     "btn_bg": "rgba(255, 255, 255, 195)",
     "btn_hover": "rgba(255, 255, 255, 235)",
     "btn_text": "#1D2A3A",
+    "btn_cancel_bg": "rgba(240, 243, 248, 255)",
+    "btn_cancel_txt": "#5F6D83",
     "list_bg": "rgba(255, 255, 255, 180)",
     "list_hover": "rgba(11, 132, 243, 30)",
     "list_select": "rgba(11, 132, 243, 60)",
@@ -67,6 +72,11 @@ LIGHT_THEME = {
 }
 
 _current_theme_is_dark = False
+
+# 统一字体与尺寸，提升不同弹窗间的一致性
+FONT_TITLE = 24
+FONT_SUBTITLE = 15
+BUTTON_HEIGHT = 44
 
 
 def toggle_theme():
@@ -104,6 +114,13 @@ def _resource_candidates(icon_name: str) -> list[str]:
     ]
 
 
+def get_app_icon_path() -> str:
+    for p in _resource_candidates("app.ico"):
+        if os.path.exists(p):
+            return p
+    return ""
+
+
 def load_local_icon(icon_basename: str) -> QIcon:
     """优先加载 SVG/PNG 本地图标，找不到则返回空图标。"""
     try:
@@ -119,13 +136,17 @@ def load_local_icon(icon_basename: str) -> QIcon:
 class GlassTitleButton(QPushButton):
     def __init__(self, text_fallback: str, icon_basename: str, tip: str):
         super().__init__(text_fallback)
-        self.setFixedSize(28, 28)
+        self.setFixedSize(34, 34)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip(tip)
+        self.setObjectName(f"titleBtn_{icon_basename}")
         icon = load_local_icon(icon_basename)
         if not icon.isNull():
             self.setIcon(icon)
+            self.setIconSize(QSize(14, 14))
             self.setText("")
+        else:
+            self.setStyleSheet("font-size: 14px; font-weight: 900;")
 
 
 class FramelessGlassWindow(QWidget):
@@ -136,20 +157,33 @@ class FramelessGlassWindow(QWidget):
     3. 透明背景 + 玻璃卡片容器。
     """
 
-    def __init__(self, allow_maximize: bool = True):
+    def __init__(
+        self,
+        allow_maximize: bool = True,
+        stay_on_top: bool = False,
+        tool_window: bool = False,
+        show_window_controls: bool = True,
+    ):
         super().__init__()
         self.allow_maximize = allow_maximize
+        self.stay_on_top = stay_on_top
+        self.tool_window = tool_window
+        self.show_window_controls = show_window_controls
         self._dragging = False
         self._drag_offset = QPoint()
         self._build_shell()
 
     def _build_shell(self):
         try:
-            self.setWindowFlags(
-                Qt.WindowType.FramelessWindowHint
-                | Qt.WindowType.WindowStaysOnTopHint
-                | Qt.WindowType.Tool
-            )
+            app_icon = get_app_icon_path()
+            if app_icon:
+                self.setWindowIcon(QIcon(app_icon))
+
+            flags = Qt.WindowType.FramelessWindowHint
+            flags |= Qt.WindowType.Tool if self.tool_window else Qt.WindowType.Window
+            if self.stay_on_top:
+                flags |= Qt.WindowType.WindowStaysOnTopHint
+            self.setWindowFlags(flags)
             self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
 
             root = QVBoxLayout(self)
@@ -183,6 +217,11 @@ class FramelessGlassWindow(QWidget):
             self.btn_min.clicked.connect(self.showMinimized)
             self.btn_max.clicked.connect(self._toggle_max_restore)
             self.btn_close.clicked.connect(self.close)
+
+            if not self.show_window_controls:
+                self.btn_min.hide()
+                self.btn_max.hide()
+                self.btn_close.hide()
 
             if not self.allow_maximize:
                 self.btn_max.hide()
@@ -287,12 +326,38 @@ def _build_glass_qss(theme: dict) -> str:
             border-radius: 10px;
             color: {theme['btn_text']};
             padding: 10px 12px;
-            font-size: 13px;
+            font-size: 15px;
             font-weight: 700;
             font-family: "Microsoft YaHei", "Segoe UI";
         }}
         QPushButton:hover {{
             background: {theme['btn_hover']};
+        }}
+        QPushButton#titleBtn_minimize,
+        QPushButton#titleBtn_maximize,
+        QPushButton#titleBtn_close {{
+            min-width: 34px;
+            max-width: 34px;
+            min-height: 34px;
+            max-height: 34px;
+            border-radius: 17px;
+            background: rgba(255, 255, 255, 0.20);
+            color: {theme['text_color']};
+            padding: 0px;
+            font-size: 15px;
+            font-weight: 900;
+        }}
+        QPushButton#titleBtn_close {{
+            background: rgba(229, 72, 77, 0.78);
+            color: #FFFFFF;
+            border: none;
+        }}
+        QPushButton#titleBtn_minimize:hover,
+        QPushButton#titleBtn_maximize:hover {{
+            background: rgba(255, 255, 255, 0.34);
+        }}
+        QPushButton#titleBtn_close:hover {{
+            background: rgba(229, 72, 77, 0.95);
         }}
         QListWidget {{
             background: {theme['list_bg']};
@@ -318,9 +383,11 @@ def _build_glass_qss(theme: dict) -> str:
 
 class ScanResultDialog(FramelessGlassWindow):
     sig_process_all = pyqtSignal(list, str)
+    sig_delete_files = pyqtSignal(list)
+    sig_process_by_recommendation = pyqtSignal(list)
 
     def __init__(self, found_files: list[str], source_info: str = "默认监控目录"):
-        super().__init__(allow_maximize=True)
+        super().__init__(allow_maximize=True, stay_on_top=False, tool_window=False, show_window_controls=True)
         self.found_files = list(found_files)
         self.source_info = source_info
         self._is_syncing = False
@@ -330,29 +397,62 @@ class ScanResultDialog(FramelessGlassWindow):
 
     def _build_ui(self):
         try:
+            theme = get_current_theme()
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+            self.setWindowTitle("Autosorter - 扫描结果")
             self.lbl_window_title.setText("Autosorter - 扫描结果")
+
+            self.glass_card.setStyleSheet(
+                f"#glassCard{{background:{theme['panel_bg']}; border:1px solid {theme['border_color']}; border-radius:18px;}}"
+            )
+            self.content_layout.setContentsMargins(16, 14, 16, 14)
+            self.content_layout.setSpacing(10)
+
             self.setFixedSize(760, 620)
 
-            self.lbl_title = QLabel(f"🔍 发现 {len(self.found_files)} 个可整理文件")
-            self.lbl_title.setStyleSheet("font-size: 20px; font-weight: 900;")
+            self.lbl_title = QLabel(f"发现 {len(self.found_files)} 个可整理文件")
+            self.lbl_title.setStyleSheet(f"font-size: {FONT_TITLE}px; font-weight: 900;")
             self.content_layout.addWidget(self.lbl_title)
 
-            self.lbl_source = QLabel(f"📂 扫描源：{self.source_info}")
-            self.content_layout.addWidget(self.lbl_source)
+            top_actions = QHBoxLayout()
+            self.lbl_source = QLabel(f"扫描源：{self.source_info}")
+            self.lbl_source.setStyleSheet(f"font-size: {FONT_SUBTITLE}px; color: {theme['muted_text']};")
+            self.btn_check_all = QPushButton("全选")
+            self.btn_uncheck_all = QPushButton("全不选")
+            self.btn_check_all.setFixedHeight(36)
+            self.btn_uncheck_all.setFixedHeight(36)
+            self.btn_check_all.clicked.connect(lambda: self.set_all_checked(True))
+            self.btn_uncheck_all.clicked.connect(lambda: self.set_all_checked(False))
+            top_actions.addWidget(self.lbl_source)
+            top_actions.addStretch()
+            top_actions.addWidget(self.btn_check_all)
+            top_actions.addWidget(self.btn_uncheck_all)
+            self.content_layout.addLayout(top_actions)
 
             self.list_widget = QListWidget()
             self.list_widget.itemChanged.connect(self.on_item_changed)
+            self.list_widget.itemClicked.connect(self.on_item_clicked_toggle)
             self.list_widget.itemDoubleClicked.connect(self.on_double_click_rename)
             self.list_widget.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             self.list_widget.customContextMenuRequested.connect(self.show_context_menu)
             self.content_layout.addWidget(self.list_widget)
 
             btn_row = QHBoxLayout()
-            self.btn_process = QPushButton("📁 处理已勾选文件")
+            self.btn_process = QPushButton("处理已勾选文件")
+            self.btn_process_by_rec = QPushButton("按推荐自动分发")
+            self.btn_delete_selected = QPushButton("一键删除已选")
             self.btn_cancel = QPushButton("关闭")
+            self.btn_process.setFixedHeight(BUTTON_HEIGHT)
+            self.btn_process_by_rec.setFixedHeight(BUTTON_HEIGHT)
+            self.btn_delete_selected.setFixedHeight(BUTTON_HEIGHT)
+            self.btn_cancel.setFixedHeight(BUTTON_HEIGHT)
             self.btn_process.clicked.connect(self.on_process)
+            self.btn_process_by_rec.clicked.connect(self.on_process_by_recommendation)
+            self.btn_delete_selected.clicked.connect(self.on_delete_selected)
             self.btn_cancel.clicked.connect(self.close)
             btn_row.addWidget(self.btn_process)
+            btn_row.addWidget(self.btn_process_by_rec)
+            btn_row.addWidget(self.btn_delete_selected)
             btn_row.addWidget(self.btn_cancel)
             self.content_layout.addLayout(btn_row)
 
@@ -383,17 +483,17 @@ class ScanResultDialog(FramelessGlassWindow):
                 _, ext = os.path.splitext(path)
                 ext = ext.lower()
                 if ext in {".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".bmp"}:
-                    grp = "🌌 图像与相片"
+                    grp = "图像与相片"
                 elif ext in {".doc", ".docx", ".wps"}:
-                    grp = "📝 文档"
+                    grp = "文档"
                 elif ext in {".xls", ".xlsx", ".et", ".csv"}:
-                    grp = "📊 表格"
+                    grp = "表格"
                 elif ext in {".ppt", ".pptx", ".dps"}:
-                    grp = "🎞️ 演示"
+                    grp = "演示"
                 elif ext in {".pdf"}:
-                    grp = "📕 PDF"
+                    grp = "PDF"
                 else:
-                    grp = "📦 其他"
+                    grp = "其他"
                 groups.setdefault(grp, []).append(path)
 
             theme = get_current_theme()
@@ -441,6 +541,41 @@ class ScanResultDialog(FramelessGlassWindow):
         finally:
             self._is_syncing = False
 
+    def on_item_clicked_toggle(self, item):
+        """支持点击整行就切换勾选，不必只点复选框。"""
+        try:
+            if self._is_syncing or not item:
+                return
+            if not (item.flags() & Qt.ItemFlag.ItemIsUserCheckable):
+                return
+            self._is_syncing = True
+            new_state = Qt.CheckState.Unchecked if item.checkState() == Qt.CheckState.Checked else Qt.CheckState.Checked
+            item.setCheckState(new_state)
+
+            # 大类（分组头）切换时，联动子项
+            if not item.data(Qt.ItemDataRole.UserRole):
+                row = self.list_widget.row(item)
+                for idx in range(row + 1, self.list_widget.count()):
+                    child = self.list_widget.item(idx)
+                    if not child.data(Qt.ItemDataRole.UserRole):
+                        break
+                    child.setCheckState(new_state)
+        except Exception as exc:
+            logging.exception(f"点击整行切换勾选失败: {exc}")
+        finally:
+            self._is_syncing = False
+
+    def set_all_checked(self, checked: bool):
+        try:
+            self._is_syncing = True
+            state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+            for i in range(self.list_widget.count()):
+                it = self.list_widget.item(i)
+                if it and (it.flags() & Qt.ItemFlag.ItemIsUserCheckable):
+                    it.setCheckState(state)
+        finally:
+            self._is_syncing = False
+
     def _get_current_file_item(self, pos=None):
         try:
             item = self.list_widget.itemAt(pos) if pos is not None else self.list_widget.currentItem()
@@ -477,13 +612,16 @@ class ScanResultDialog(FramelessGlassWindow):
 
     def do_rename(self, item):
         try:
-            from PyQt6.QtWidgets import QInputDialog
-
             old_path = item.data(Qt.ItemDataRole.UserRole)
             old_name = os.path.basename(old_path)
             base, ext = os.path.splitext(old_name)
-            new_base, ok = QInputDialog.getText(self, "重命名文件", "请输入新名称（后缀自动保留）", text=base)
-            if not ok or not new_base.strip() or new_base.strip() == base:
+
+            dlg = RenameFileDialog(base_name=base, suffix=ext, parent=self)
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return
+
+            new_base = dlg.value().strip()
+            if not new_base or new_base == base:
                 return
 
             new_path = os.path.join(os.path.dirname(old_path), new_base.strip() + ext)
@@ -516,16 +654,12 @@ class ScanResultDialog(FramelessGlassWindow):
             if reply != QMessageBox.StandardButton.Yes:
                 return
 
-            send2trash(file_path)
+            self.sig_delete_files.emit([file_path])
             row = self.list_widget.row(item)
             self.list_widget.takeItem(row)
             if file_path in self.found_files:
                 self.found_files.remove(file_path)
-            self.lbl_title.setText(f"🔍 发现 {len(self.found_files)} 个可整理文件")
-
-            from database import HabitDatabase
-
-            HabitDatabase().record_operation(file_path, "VOID", "delete")
+            self.lbl_title.setText(f"发现 {len(self.found_files)} 个可整理文件")
         except Exception as exc:
             QMessageBox.warning(self, "删除失败", str(exc))
 
@@ -552,6 +686,67 @@ class ScanResultDialog(FramelessGlassWindow):
         except Exception as exc:
             logging.exception(f"处理扫描文件失败: {exc}")
 
+    def on_process_by_recommendation(self):
+        try:
+            selected_files = []
+            for i in range(self.list_widget.count()):
+                item = self.list_widget.item(i)
+                if not item:
+                    continue
+                p = item.data(Qt.ItemDataRole.UserRole)
+                if p and item.checkState() == Qt.CheckState.Checked:
+                    selected_files.append(p)
+
+            if not selected_files:
+                QMessageBox.information(self, "提示", "请先勾选文件")
+                return
+
+            self.sig_process_by_recommendation.emit(selected_files)
+            self.close()
+        except Exception as exc:
+            logging.exception(f"按推荐自动分发失败: {exc}")
+
+    def on_delete_selected(self):
+        """一键把当前勾选文件移入回收站。"""
+        try:
+            selected_items = []
+            selected_paths = []
+            for i in range(self.list_widget.count()):
+                item = self.list_widget.item(i)
+                if not item:
+                    continue
+                path = item.data(Qt.ItemDataRole.UserRole)
+                if path and item.checkState() == Qt.CheckState.Checked:
+                    selected_items.append(item)
+                    selected_paths.append(path)
+
+            if not selected_paths:
+                QMessageBox.information(self, "提示", "没有勾选可删除文件")
+                return
+
+            reply = QMessageBox.question(
+                self,
+                "确认删除",
+                f"确认将 {len(selected_paths)} 个文件移入回收站吗？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                return
+
+            deleted = len(selected_paths)
+            self.sig_delete_files.emit(selected_paths)
+
+            if deleted > 0:
+                self.found_files = [p for p in self.found_files if p not in selected_paths]
+                self.lbl_title.setText(f"发现 {len(self.found_files)} 个可整理文件")
+                self.populate_grouped_list()
+                QMessageBox.information(self, "完成", f"已删除 {deleted} 个文件（可撤销）")
+            else:
+                QMessageBox.warning(self, "删除失败", "没有成功删除任何文件，可能文件被占用或已不存在")
+        except Exception as exc:
+            logging.exception(f"一键删除已选失败: {exc}")
+
 
 class ToastNotification(FramelessGlassWindow):
     """
@@ -568,7 +763,7 @@ class ToastNotification(FramelessGlassWindow):
     sig_llm_request = pyqtSignal(str)
 
     def __init__(self, file_names: list[str], rec_name: str, rec_path: str):
-        super().__init__(allow_maximize=True)
+        super().__init__(allow_maximize=False, stay_on_top=True, tool_window=True, show_window_controls=False)
         self.file_names = list(file_names)
         self.rec_name = rec_name
         self.rec_path = rec_path
@@ -585,7 +780,7 @@ class ToastNotification(FramelessGlassWindow):
     def _build_ui(self):
         try:
             self.lbl_window_title.setText("Autosorter - 智能建议")
-            self.setFixedSize(420, 320)
+            self.setFixedSize(500, 390)
 
             if len(self.file_names) > 1:
                 title = f"捕获到 {len(self.file_names)} 个新文件"
@@ -594,16 +789,20 @@ class ToastNotification(FramelessGlassWindow):
 
             self.lbl_title = QLabel(title)
             self.lbl_title.setWordWrap(True)
-            self.lbl_title.setStyleSheet("font-size: 18px; font-weight: 900;")
+            self.lbl_title.setStyleSheet(f"font-size: {FONT_TITLE}px; font-weight: 900;")
 
             self.lbl_sub = QLabel(f"建议归档至：{self.rec_name}")
             self.lbl_sub.setWordWrap(True)
-            self.lbl_sub.setStyleSheet("font-size: 13px;")
+            self.lbl_sub.setStyleSheet(f"font-size: {FONT_SUBTITLE}px;")
 
-            self.btn_llm = QPushButton("✨ LLM推荐归类")
-            self.btn_manual = QPushButton("📁 手动选文件夹")
-            self.btn_delete = QPushButton("🗑️ 一键删除")
-            self.btn_ignore = QPushButton("🙈 暂不处理(忽略)")
+            self.btn_llm = QPushButton("LLM 推荐归类")
+            self.btn_manual = QPushButton("手动选文件夹")
+            self.btn_delete = QPushButton("一键删除")
+            self.btn_ignore = QPushButton("暂不处理（忽略）")
+            self.btn_llm.setFixedHeight(BUTTON_HEIGHT)
+            self.btn_manual.setFixedHeight(BUTTON_HEIGHT)
+            self.btn_delete.setFixedHeight(BUTTON_HEIGHT)
+            self.btn_ignore.setFixedHeight(BUTTON_HEIGHT)
 
             self.btn_llm.clicked.connect(self.on_llm_clicked)
             self.btn_manual.clicked.connect(self.on_manual_clicked)
@@ -620,12 +819,20 @@ class ToastNotification(FramelessGlassWindow):
         except Exception as exc:
             logging.exception(f"初始化提示卡片失败: {exc}")
 
+    def _existing_files(self) -> list[str]:
+        return [p for p in self.file_names if p and os.path.exists(p)]
+
     def init_style(self):
         try:
             theme = get_current_theme()
             self.setStyleSheet(_build_glass_qss(theme))
-            self.lbl_title.setStyleSheet(f"font-size: 18px; font-weight: 900; color: {theme['accent']};")
-            self.lbl_sub.setStyleSheet(f"font-size: 13px; color: {theme['muted_text']};")
+            self.setWindowOpacity(1.0)
+            self.lbl_title.setStyleSheet(f"font-size: {FONT_TITLE}px; font-weight: 900; color: {theme['accent']};")
+            self.lbl_sub.setStyleSheet(f"font-size: {FONT_SUBTITLE}px; color: {theme['muted_text']};")
+            self.glass_card.setStyleSheet(
+                f"#glassCard{{background:{theme['panel_bg']}; border:1px solid {theme['border_color']}; border-radius:18px;}}"
+            )
+            self.blur_deco.hide()
             self.btn_delete.setStyleSheet(
                 f"QPushButton{{background:{theme['danger']}; color:#FFFFFF; border:1px solid {theme['danger']}; border-radius:10px; padding:10px 12px; font-weight:800;}}"
                 f"QPushButton:hover{{background:{theme['danger']}; opacity:0.9;}}"
@@ -658,24 +865,41 @@ class ToastNotification(FramelessGlassWindow):
     def on_llm_clicked(self):
         try:
             if self.llm_suggested:
-                self.sig_move_to_rec.emit(self.file_names, self.rec_path)
+                files = self._existing_files()
+                if not files:
+                    self.lbl_sub.setText("文件已不存在，可能已被移动或删除")
+                    self.close_with_animation()
+                    return
+                self.sig_move_to_rec.emit(files, self.rec_path)
                 self.close_with_animation()
                 return
 
             # 第一次点击：触发 LLM 请求，不立即执行移动
-            seed_file = self.file_names[0] if self.file_names else ""
+            files = self._existing_files()
+            seed_file = files[0] if files else ""
+            if not seed_file:
+                self.lbl_sub.setText("文件已不存在，无法请求推荐")
+                self.close_with_animation()
+                return
+            self.auto_close_timer.stop()
             self.btn_llm.setText("⏳ 正在请求 AI 推荐...")
             self.btn_llm.setEnabled(False)
+            self.lbl_sub.setText("正在连接模型服务，请稍候...")
             self.sig_llm_request.emit(seed_file)
         except Exception as exc:
             logging.exception(f"LLM 推荐处理失败: {exc}")
 
     def on_manual_clicked(self):
         try:
+            files = self._existing_files()
+            if not files:
+                self.lbl_sub.setText("文件已不存在，可能已被移动或删除")
+                self.close_with_animation()
+                return
             self.auto_close_timer.stop()
             selected_dir = QFileDialog.getExistingDirectory(self, "选择目标文件夹", os.path.expanduser("~"))
             if selected_dir:
-                self.sig_move_to_new.emit(self.file_names, selected_dir)
+                self.sig_move_to_new.emit(files, selected_dir)
                 self.close_with_animation()
             else:
                 self.auto_close_timer.start()
@@ -685,16 +909,14 @@ class ToastNotification(FramelessGlassWindow):
     def on_delete_clicked(self):
         """发送删除指令，由主流程调用执行层进行回收站删除与历史记录。"""
         try:
-            reply = QMessageBox.question(
-                self,
-                "确认删除",
-                f"确认将 {len(self.file_names)} 个文件移入回收站吗？",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if reply != QMessageBox.StandardButton.Yes:
+            files = self._existing_files()
+            if not files:
+                self.lbl_sub.setText("文件已不存在，可能已被移动或删除")
+                self.close_with_animation()
                 return
-            self.sig_delete.emit(self.file_names)
+            self.btn_delete.setEnabled(False)
+            self.btn_delete.setText("正在删除...")
+            self.sig_delete.emit(files)
             self.close_with_animation()
         except Exception as exc:
             logging.exception(f"一键删除失败: {exc}")
@@ -717,8 +939,9 @@ class ToastNotification(FramelessGlassWindow):
     def mark_llm_request_failed(self, message: str = "LLM 请求失败，请稍后重试"):
         try:
             self.btn_llm.setEnabled(True)
-            self.btn_llm.setText("✨ LLM推荐归类")
+            self.btn_llm.setText("LLM 推荐归类")
             self.lbl_sub.setText(message)
+            self.auto_close_timer.start()
         except Exception as exc:
             logging.exception(f"设置 LLM 失败提示失败: {exc}")
 
@@ -749,7 +972,7 @@ class SuccessToast(FramelessGlassWindow):
     sig_undo = pyqtSignal()
 
     def __init__(self):
-        super().__init__(allow_maximize=False)
+        super().__init__(allow_maximize=False, stay_on_top=True, tool_window=True, show_window_controls=False)
         self._build_ui()
         self.init_style()
         self.timer = QTimer(self)
@@ -759,11 +982,17 @@ class SuccessToast(FramelessGlassWindow):
     def _build_ui(self):
         try:
             self.lbl_window_title.setText("Autosorter - 成功")
-            self.setFixedSize(300, 120)
+            self.setFixedSize(420, 150)
+            self.blur_deco.hide()
 
             row = QHBoxLayout()
-            self.lbl = QLabel("✅ 文件已完成归档")
+            row.setContentsMargins(8, 8, 8, 8)
+            row.setSpacing(14)
+            self.lbl = QLabel("已完成归档")
+            self.lbl.setWordWrap(True)
             self.btn_undo = QPushButton("⏪ 撤销")
+            self.btn_undo.setFixedHeight(40)
+            self.btn_undo.setFixedWidth(130)
             self.btn_undo.clicked.connect(self.on_undo_clicked)
             row.addWidget(self.lbl)
             row.addStretch(1)
@@ -775,9 +1004,14 @@ class SuccessToast(FramelessGlassWindow):
     def init_style(self):
         try:
             theme = get_current_theme()
-            self.setStyleSheet(_build_glass_qss(theme) + f"QLabel{{color:{theme['success_text']};}}")
+            self.setStyleSheet(_build_glass_qss(theme))
             self.glass_card.setStyleSheet(
                 f"#glassCard{{background:{theme['success_bg']}; border:1px solid {theme['success_border']}; border-radius:16px;}}"
+            )
+            self.lbl.setStyleSheet("font-size: 22px; font-weight: 900; color: #0F5132; line-height: 1.2;")
+            self.btn_undo.setStyleSheet(
+                "QPushButton{background: rgba(255,255,255,220); color:#123524; border:1px solid rgba(18,53,36,80); border-radius:10px; padding:8px 14px; font-weight:900;}"
+                "QPushButton:hover{background: rgba(255,255,255,245);}"
             )
         except Exception as exc:
             logging.exception(f"成功提示样式初始化失败: {exc}")
@@ -820,3 +1054,58 @@ class SuccessToast(FramelessGlassWindow):
         except Exception as exc:
             logging.exception(f"成功提示关闭动画失败: {exc}")
             self.close()
+
+
+class RenameFileDialog(QDialog):
+    """重命名专用弹窗：明确保留后缀，降低误操作。"""
+
+    def __init__(self, base_name: str, suffix: str, parent=None):
+        super().__init__(parent)
+        self._suffix = suffix
+        self._build_ui(base_name)
+
+    def _build_ui(self, base_name: str):
+        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Dialog)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setFixedSize(430, 190)
+
+        theme = get_current_theme()
+        self.setStyleSheet(_build_glass_qss(theme))
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(12, 12, 12, 12)
+
+        card = QFrame()
+        card.setObjectName("glassCard")
+        box = QVBoxLayout(card)
+        box.setContentsMargins(16, 14, 16, 14)
+        box.setSpacing(10)
+
+        title = QLabel("重命名文件")
+        title.setStyleSheet(f"font-size: 18px; font-weight: 900; color: {theme['accent']};")
+        hint = QLabel(f"请输入新名称（后缀 {self._suffix} 将自动保留）")
+        hint.setStyleSheet(f"color: {theme['muted_text']};")
+
+        from PyQt6.QtWidgets import QLineEdit
+
+        self.edit = QLineEdit(base_name)
+        self.edit.selectAll()
+        self.edit.setPlaceholderText("请输入新名称")
+
+        btns = QHBoxLayout()
+        btns.addStretch()
+        btn_cancel = QPushButton("取消")
+        btn_ok = QPushButton("确定")
+        btn_ok.clicked.connect(self.accept)
+        btn_cancel.clicked.connect(self.reject)
+        btns.addWidget(btn_cancel)
+        btns.addWidget(btn_ok)
+
+        box.addWidget(title)
+        box.addWidget(hint)
+        box.addWidget(self.edit)
+        box.addLayout(btns)
+        root.addWidget(card)
+
+    def value(self) -> str:
+        return self.edit.text().strip()

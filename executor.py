@@ -2,9 +2,8 @@ import logging
 import os
 import shutil
 import subprocess
+import uuid
 from dataclasses import dataclass
-
-from send2trash import send2trash
 
 from database import HabitDatabase
 from watcher import mark_path_as_processed
@@ -47,6 +46,8 @@ class FileExecutor:
         self.base_target_dir = base_target_dir
         self.history: list[ActionRecord] = []
         self.db = HabitDatabase()
+        self.undo_trash_dir = os.path.join(self.base_target_dir, ".autosorter_undo_trash")
+        os.makedirs(self.undo_trash_dir, exist_ok=True)
 
     def get_recommendation(self, file_path: str) -> tuple[str, str]:
         """
@@ -143,6 +144,15 @@ class FileExecutor:
         if len(self.history) > 10:
             self.history = self.history[-10:]
 
+    def _move_to_undo_trash(self, src_path: str) -> str:
+        """删除动作使用可回滚暂存区，保证删除也能撤销。"""
+        file_name = os.path.basename(src_path)
+        name, ext = os.path.splitext(file_name)
+        staged_name = f"{name}__{uuid.uuid4().hex[:8]}{ext}"
+        target_path = os.path.join(self.undo_trash_dir, staged_name)
+        shutil.move(src_path, target_path)
+        return target_path
+
     def move_files(self, file_paths: list[str], target_dir: str, action_type: str = "move") -> bool:
         """
         执行安全移动。
@@ -190,18 +200,18 @@ class FileExecutor:
         return True
 
     def delete_files_to_trash(self, file_paths: list[str]) -> int:
-        """一键删除：移入系统回收站，不做永久删除。"""
+        """一键删除：移入可撤销暂存区（支持应用内撤销）。"""
         deleted_pairs: list[tuple[str, str]] = []
 
         for path in file_paths:
             try:
                 if not path or not os.path.exists(path):
                     continue
-                send2trash(path)
-                self.db.record_operation(path, "VOID", "delete")
-                deleted_pairs.append((path, "VOID"))
+                staged_path = self._move_to_undo_trash(path)
+                self.db.record_operation(path, staged_path, "delete")
+                deleted_pairs.append((path, staged_path))
             except Exception as exc:
-                logging.error(f"移入回收站失败: {path}, err={exc}")
+                logging.error(f"移入暂存区失败: {path}, err={exc}")
 
         if deleted_pairs:
             self._push_history(ActionRecord(action_type="delete", items=deleted_pairs))
@@ -212,15 +222,12 @@ class FileExecutor:
         撤销最近一次操作。
 
         1. move/new: 尝试移动回原路径。
-        2. delete: 提示当前版本不支持通过本软件撤销。
+        2. delete: 从暂存区恢复到原路径。
         """
         if not self.history:
             return False, "暂无可撤销操作"
 
         last_action = self.history.pop()
-
-        if last_action.action_type == "delete":
-            return False, "移入回收站的操作暂不支持在本软件内一键撤销"
 
         reverted = 0
         target_dirs_involved = set()
@@ -263,3 +270,60 @@ class FileExecutor:
     def undo_last_batch(self):
         """兼容旧接口。"""
         return self.undo_last_action()
+
+    def undo_operations(self, operations: list[dict]) -> tuple[bool, str]:
+        """按历史记录撤销指定操作，支持单条或多条。"""
+        if not operations:
+            return False, "未选择可撤销记录"
+
+        # 撤销时优先从新到旧，降低路径冲突概率
+        ordered = sorted(
+            [op for op in operations if isinstance(op, dict)],
+            key=lambda x: int(x.get("id", 0)),
+            reverse=True,
+        )
+
+        reverted = 0
+        skipped = 0
+
+        for op in ordered:
+            op_type = (op.get("op_type") or "").strip().lower()
+            old_path = (op.get("old_path") or "").strip()
+            new_path = (op.get("new_path") or "").strip()
+
+            if op_type == "undo":
+                skipped += 1
+                continue
+
+            # 仅当目标文件仍在 new_path 才能回滚
+            if not new_path or not os.path.exists(new_path):
+                skipped += 1
+                continue
+
+            try:
+                original_dir = os.path.dirname(old_path)
+                if original_dir:
+                    os.makedirs(original_dir, exist_ok=True)
+
+                original_name = os.path.basename(old_path)
+                safe_revert_path = self._get_safe_target_path(original_dir, original_name)
+
+                shutil.move(new_path, safe_revert_path)
+
+                try:
+                    mark_path_as_processed(safe_revert_path)
+                except Exception as pool_exc:
+                    logging.error(f"历史撤销登记已处理池失败（不影响主流程）: {safe_revert_path}, err={pool_exc}")
+
+                self.db.record_operation(new_path, safe_revert_path, "undo")
+                reverted += 1
+            except Exception as exc:
+                logging.error(f"历史撤销失败: old={old_path}, new={new_path}, err={exc}")
+                skipped += 1
+
+        if reverted == 0:
+            return False, "未撤销成功（可能是删除记录或文件已不存在）"
+
+        if skipped > 0:
+            return True, f"已撤销 {reverted} 条，跳过 {skipped} 条"
+        return True, f"已撤销 {reverted} 条"
