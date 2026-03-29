@@ -8,8 +8,12 @@ CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.i
 DEFAULT_CONFIG = {
     "monitor": {
         "watch_dirs": "",           # 首次运行时由向导或 OS 路径填充
+<<<<<<< HEAD
         "exclude_patterns": ".git,node_modules,.tmp,~$,Thumbs.db",
         "allowed_extensions": ".doc,.docx,.xls,.xlsx,.ppt,.pptx,.pdf,.wps,.et,.dps,.csv,.txt,.md,.rtf,.jpg,.jpeg,.png,.gif,.bmp,.webp,.svg,.heic,.mp4,.mkv,.avi,.mov,.wmv,.flv,.webm,.m4v,.mp3,.wav,.flac,.aac,.m4a,.ogg,.zip,.rar,.7z,.tar,.gz,.py,.js,.ts,.json,.yaml,.yml,.xml"
+=======
+        "exclude_patterns": ".git,node_modules,.tmp,~$,Thumbs.db"
+>>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
     },
     "archive": {
         "target_dir": ""            # 首次运行时填充
@@ -18,7 +22,11 @@ DEFAULT_CONFIG = {
         "theme": "light"
     },
     "behavior": {
+<<<<<<< HEAD
         "buffer_interval_ms": "1200",
+=======
+        "buffer_interval_ms": "3000",
+>>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
         "dnd_on_startup": "false",
         "first_run": "true"
     }
@@ -91,7 +99,11 @@ def set_theme(config: configparser.ConfigParser, theme: str):
 
 
 def get_buffer_ms(config: configparser.ConfigParser) -> int:
+<<<<<<< HEAD
     return config.getint("behavior", "buffer_interval_ms", fallback=1200)
+=======
+    return config.getint("behavior", "buffer_interval_ms", fallback=3000)
+>>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
 
 
 def set_buffer_ms(config: configparser.ConfigParser, ms: int):
@@ -109,6 +121,7 @@ def set_exclude_patterns(config: configparser.ConfigParser, patterns: list[str])
     if not config.has_section("monitor"):
         config.add_section("monitor")
     config.set("monitor", "exclude_patterns", ",".join(patterns))
+<<<<<<< HEAD
 
 
 def get_allowed_extensions(config: configparser.ConfigParser) -> set[str]:
@@ -136,3 +149,5 @@ def set_allowed_extensions(config: configparser.ConfigParser, extensions: list[s
             x = "." + x
         cleaned.append(x)
     config.set("monitor", "allowed_extensions", ",".join(cleaned))
+=======
+>>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d

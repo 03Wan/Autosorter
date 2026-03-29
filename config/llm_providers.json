@@ -17,6 +17,7 @@
       "name": "智谱 AI",
       "base_url": "https://open.bigmodel.cn/api/paas/v4",
       "default_model": "glm-4-flash"
+<<<<<<< HEAD
     },
     {
       "id": "qwen",
@@ -35,6 +36,8 @@
       "name": "OpenRouter",
       "base_url": "https://openrouter.ai/api/v1",
       "default_model": "openai/gpt-4o-mini"
+=======
+>>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
     }
   ]
 }

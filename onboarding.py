@@ -4,12 +4,21 @@ import json
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QWidget, QCheckBox, QStackedWidget, QFrame, QLineEdit,
+<<<<<<< HEAD
     QComboBox, QFileDialog, QListWidget, QListWidgetItem
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QPoint
 from PyQt6.QtGui import QFont, QGuiApplication, QIcon
 
 from ui import get_current_theme, get_app_icon_path, FONT_TITLE, FONT_SUBTITLE, BUTTON_HEIGHT
+=======
+    QComboBox, QFileDialog
+)
+from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtGui import QFont, QGuiApplication
+
+from ui import get_current_theme
+>>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
 
 
 RUNTIME_CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
@@ -28,6 +37,7 @@ def load_llm_providers() -> list[dict]:
         return []
 
 
+<<<<<<< HEAD
 def default_llm_providers() -> list[dict]:
     return [
         {"id": "openai", "name": "OpenAI", "base_url": "https://api.openai.com/v1", "default_model": "gpt-4o-mini"},
@@ -37,18 +47,25 @@ def default_llm_providers() -> list[dict]:
     ]
 
 
+=======
+>>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
 class QuickOnboardingDialog(QDialog):
     """首启简版引导：玻璃拟态 + API Key + Provider + 监听目录。"""
 
     def __init__(self, default_watch_dir: str, parent=None):
         super().__init__(parent)
         self.default_watch_dir = default_watch_dir
+<<<<<<< HEAD
         self.providers = load_llm_providers() or default_llm_providers()
+=======
+        self.providers = load_llm_providers()
+>>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
         self.result_payload = None
         self._build_ui()
         self._center()
 
     def _build_ui(self):
+<<<<<<< HEAD
         self.setWindowTitle("Autosorter 首次配置")
         self.setWindowFlags(
             Qt.WindowType.Window
@@ -56,15 +73,25 @@ class QuickOnboardingDialog(QDialog):
             | Qt.WindowType.WindowCloseButtonHint
         )
         self.resize(760, 560)
+=======
+        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Dialog)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setFixedSize(640, 430)
+>>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
 
         theme = get_current_theme()
         self.setStyleSheet(
             f"""
+<<<<<<< HEAD
             QDialog {{
                 background: transparent;
             }}
             QWidget {{
                 background-color: transparent;
+=======
+            QDialog, QWidget {{
+                background-color: rgba(255, 255, 255, 35);
+>>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
                 color: {theme['text_color']};
                 font-family: "Microsoft YaHei", "Segoe UI";
             }}
@@ -96,6 +123,7 @@ class QuickOnboardingDialog(QDialog):
                 color: #FFFFFF;
                 border: none;
             }}
+<<<<<<< HEAD
             QListWidget {{
                 background-color: {theme['list_bg']};
                 border: 1px solid {theme['border_color']};
@@ -105,11 +133,17 @@ class QuickOnboardingDialog(QDialog):
             QListWidget::item {{
                 padding: 8px;
             }}
+=======
+>>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
             """
         )
 
         root = QVBoxLayout(self)
+<<<<<<< HEAD
         root.setContentsMargins(16, 16, 16, 16)
+=======
+        root.setContentsMargins(18, 18, 18, 18)
+>>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
 
         card = QFrame()
         card.setObjectName("card")
@@ -120,7 +154,11 @@ class QuickOnboardingDialog(QDialog):
         title = QLabel("欢迎使用 Autosorter！")
         title.setStyleSheet(f"font-size: 22px; font-weight: 900; color: {theme['accent']};")
         body = QLabel(
+<<<<<<< HEAD
             "轻量、低压的文件管家。\n"
+=======
+            "专为 P 人设计的文件管家。\n"
+>>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
             "请设置你的常用 API Key，并选择你要监听的文件夹（默认下载文件夹）。"
         )
         body.setWordWrap(True)
@@ -130,12 +168,23 @@ class QuickOnboardingDialog(QDialog):
         if self.providers:
             for p in self.providers:
                 self.combo_provider.addItem(f"{p.get('name', 'Unknown')} ({p.get('id', '')})", p)
+<<<<<<< HEAD
         self.combo_provider.setEditable(False)
         self.combo_provider.setMaxVisibleItems(12)
+=======
+        else:
+            self.combo_provider.addItem("OpenAI (openai)", {
+                "id": "openai",
+                "name": "OpenAI",
+                "base_url": "https://api.openai.com/v1",
+                "default_model": "gpt-4o-mini",
+            })
+>>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
 
         self.edit_api_key = QLineEdit()
         self.edit_api_key.setPlaceholderText("请输入 API Key（可先填 YOUR_API_KEY）")
 
+<<<<<<< HEAD
         self.list_watch_dirs = QListWidget()
         self.list_watch_dirs.setMinimumHeight(150)
         self.list_watch_dirs.addItem(QListWidgetItem(self.default_watch_dir))
@@ -151,6 +200,14 @@ class QuickOnboardingDialog(QDialog):
         dir_btns.addWidget(btn_pick)
         dir_btns.addWidget(btn_remove)
         dir_btns.addStretch()
+=======
+        dir_row = QHBoxLayout()
+        self.edit_watch_dir = QLineEdit(self.default_watch_dir)
+        btn_pick = QPushButton("选择文件夹")
+        btn_pick.clicked.connect(self._pick_folder)
+        dir_row.addWidget(self.edit_watch_dir)
+        dir_row.addWidget(btn_pick)
+>>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
 
         btn_row = QHBoxLayout()
         btn_row.addStretch()
@@ -169,16 +226,22 @@ class QuickOnboardingDialog(QDialog):
         layout.addWidget(self.combo_provider)
         layout.addWidget(QLabel("API Key"))
         layout.addWidget(self.edit_api_key)
+<<<<<<< HEAD
         layout.addWidget(QLabel("监听目录（可多个）"))
         layout.addWidget(self.list_watch_dirs)
         layout.addWidget(self.lbl_dirs_count)
         layout.addLayout(dir_btns)
+=======
+        layout.addWidget(QLabel("监听目录"))
+        layout.addLayout(dir_row)
+>>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
         layout.addStretch()
         layout.addLayout(btn_row)
 
         root.addWidget(card)
 
     def _pick_folder(self):
+<<<<<<< HEAD
         folder = QFileDialog.getExistingDirectory(self, "选择要监听的文件夹", os.path.expanduser("~"))
         if folder:
             exists = False
@@ -218,6 +281,24 @@ class QuickOnboardingDialog(QDialog):
         self.result_payload = {
             "onboarding_done": True,
             "watch_dirs": watch_dirs,
+=======
+        folder = QFileDialog.getExistingDirectory(self, "选择要监听的文件夹", self.edit_watch_dir.text() or os.path.expanduser("~"))
+        if folder:
+            self.edit_watch_dir.setText(folder)
+
+    def _on_confirm(self):
+        provider = self.combo_provider.currentData() or {}
+        watch_dir = self.edit_watch_dir.text().strip() or self.default_watch_dir
+        if not os.path.isdir(watch_dir):
+            try:
+                os.makedirs(watch_dir, exist_ok=True)
+            except Exception:
+                pass
+
+        self.result_payload = {
+            "onboarding_done": True,
+            "watch_dirs": [watch_dir],
+>>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
             "llm": {
                 "provider": provider.get("id", "openai"),
                 "api_key": self.edit_api_key.text().strip() or "YOUR_API_KEY",
@@ -234,6 +315,7 @@ class QuickOnboardingDialog(QDialog):
 
 def _make_wizard_stylesheet(theme: dict) -> str:
     return f"""
+<<<<<<< HEAD
         QDialog {{
             background: transparent;
         }}
@@ -257,6 +339,13 @@ def _make_wizard_stylesheet(theme: dict) -> str:
             border-bottom-left-radius: 18px;
             border-bottom-right-radius: 18px;
         }}
+=======
+        QDialog, QWidget {{
+            background-color: {theme['bg_color']};
+            color: {theme['text_color']};
+            font-family: "Microsoft YaHei", "Segoe UI";
+        }}
+>>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
         QLabel {{
             background: transparent;
             border: none;
@@ -268,8 +357,12 @@ def _make_wizard_stylesheet(theme: dict) -> str:
             padding: 12px 28px;
             border-radius: 8px;
             font-weight: 900;
+<<<<<<< HEAD
             font-size: {FONT_SUBTITLE}px;
             min-height: {BUTTON_HEIGHT}px;
+=======
+            font-size: 14px;
+>>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
         }}
         QPushButton:hover {{ background-color: {theme['list_select']}; }}
         QPushButton#btnBack {{
@@ -277,6 +370,7 @@ def _make_wizard_stylesheet(theme: dict) -> str:
             color: {theme['btn_cancel_txt']};
             border: 1px solid {theme['border_color']};
             font-weight: normal;
+<<<<<<< HEAD
             min-height: 40px;
             max-height: 40px;
             padding: 8px 18px;
@@ -289,6 +383,12 @@ def _make_wizard_stylesheet(theme: dict) -> str:
         }}
         QCheckBox {{
             font-size: {FONT_SUBTITLE}px;
+=======
+        }}
+        QPushButton#btnBack:hover {{ border: 1px solid {theme['text_color']}; }}
+        QCheckBox {{
+            font-size: 14px;
+>>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
             spacing: 10px;
             background: transparent;
             border: none;
@@ -308,6 +408,7 @@ def _make_wizard_stylesheet(theme: dict) -> str:
         QFrame#divider {{
             background-color: {theme['border_color']};
         }}
+<<<<<<< HEAD
         QPushButton#windowBtn {{
             background-color: {theme['btn_bg']};
             color: {theme['btn_text']};
@@ -342,6 +443,8 @@ def _make_wizard_stylesheet(theme: dict) -> str:
             color: #FFFFFF;
             border: 1px solid #E64553;
         }}
+=======
+>>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
     """
 
 
@@ -356,6 +459,7 @@ class OnboardingWizard(QDialog):
         self.default_dirs = default_dirs   # {"Desktop": path, "Downloads": path, "Documents": path}
         self.selected_dirs = []
         self.target_dir = os.path.join(default_dirs.get("Documents", ""), "Autosorter_Archive")
+<<<<<<< HEAD
         self.providers = load_llm_providers() or default_llm_providers()
         self.result_payload = None
         self._dragging = False
@@ -374,12 +478,20 @@ class OnboardingWizard(QDialog):
         )
         self.resize(680, 520)
         self.setMinimumSize(620, 460)
+=======
+        self.init_ui()
+
+    def init_ui(self):
+        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Dialog)
+        self.setFixedSize(540, 440)
+>>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
         self._center()
 
         theme = get_current_theme()
         self.setStyleSheet(_make_wizard_stylesheet(theme))
 
         outer = QVBoxLayout(self)
+<<<<<<< HEAD
         outer.setContentsMargins(10, 10, 10, 10)
         outer.setSpacing(0)
 
@@ -415,18 +527,42 @@ class OnboardingWizard(QDialog):
         h_layout.addWidget(self.btn_max)
         h_layout.addWidget(self.btn_close)
         root_layout.addWidget(header)
+=======
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        # 顶部标题栏
+        header = QWidget()
+        header.setFixedHeight(60)
+        header.setStyleSheet(f"background-color: {theme['list_select']}; border-radius: 0px;")
+        h_layout = QHBoxLayout(header)
+        icon_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "app.ico")
+        self.lbl_header = QLabel("  🚀  欢迎使用 Autosorter 智能引擎")
+        self.lbl_header.setStyleSheet(f"font-size: 17px; font-weight: 900; color: {theme['text_color']}; background: transparent; border: none;")
+        h_layout.addWidget(self.lbl_header)
+        outer.addWidget(header)
+>>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
 
         # 页面容器
         self.stack = QStackedWidget()
         self.stack.addWidget(self._build_page1())
         self.stack.addWidget(self._build_page2())
         self.stack.addWidget(self._build_page3())
+<<<<<<< HEAD
         root_layout.addWidget(self.stack, stretch=1)
 
         # 底部导航栏
         nav_bar = QWidget()
         nav_bar.setObjectName("navBar")
         nav_bar.setFixedHeight(86)
+=======
+        outer.addWidget(self.stack, stretch=1)
+
+        # 底部导航栏
+        nav_bar = QWidget()
+        nav_bar.setFixedHeight(72)
+        nav_bar.setStyleSheet(f"background-color: {theme['bg_color']}; border-top: 1px solid {theme['border_color']};")
+>>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
         nav_layout = QHBoxLayout(nav_bar)
         nav_layout.setContentsMargins(25, 15, 25, 15)
 
@@ -443,26 +579,42 @@ class OnboardingWizard(QDialog):
         self.btn_back.setVisible(False)
         nav_layout.addWidget(self.btn_back)
 
+<<<<<<< HEAD
         self.btn_next = QPushButton("下一步")
         self.btn_next.setObjectName("btnNav")
+=======
+        self.btn_next = QPushButton("下一步 →")
+>>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
         self.btn_next.setFixedWidth(140)
         self.btn_next.clicked.connect(self.go_next)
         nav_layout.addWidget(self.btn_next)
 
+<<<<<<< HEAD
         root_layout.addWidget(nav_bar)
         outer.addWidget(root_card)
+=======
+        outer.addWidget(nav_bar)
+>>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
 
     def _section_title(self, text: str) -> QLabel:
         lbl = QLabel(text)
         theme = get_current_theme()
+<<<<<<< HEAD
         lbl.setStyleSheet(f"font-size: {FONT_TITLE}px; font-weight: 900; color: {theme['accent']}; background: transparent; border: none; padding-bottom: 4px;")
+=======
+        lbl.setStyleSheet(f"font-size: 20px; font-weight: 900; color: {theme['accent']}; background: transparent; border: none; padding-bottom: 4px;")
+>>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
         return lbl
 
     def _body_label(self, text: str) -> QLabel:
         lbl = QLabel(text)
         theme = get_current_theme()
         lbl.setWordWrap(True)
+<<<<<<< HEAD
         lbl.setStyleSheet(f"font-size: {FONT_SUBTITLE}px; color: {theme['btn_cancel_txt']}; background: transparent; border: none; line-height: 1.6;")
+=======
+        lbl.setStyleSheet(f"font-size: 13px; color: {theme['btn_cancel_txt']}; background: transparent; border: none; line-height: 1.6;")
+>>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
         return lbl
 
     def _build_page1(self) -> QWidget:
@@ -471,7 +623,11 @@ class OnboardingWizard(QDialog):
         layout.setContentsMargins(35, 30, 35, 10)
         layout.setSpacing(14)
 
+<<<<<<< HEAD
         layout.addWidget(self._section_title("您好！我是您的文件归类助手"))
+=======
+        layout.addWidget(self._section_title("👋 您好！我是您的文件归类助手"))
+>>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
         layout.addWidget(self._body_label(
             "Autosorter 会在您的电脑后台静默守候，"
             "一旦检测到桌面、下载等目录出现新文件，就会弹出一张小卡片询问您是否归类。\n\n"
@@ -484,6 +640,7 @@ class OnboardingWizard(QDialog):
         return page
 
     def _build_page2(self) -> QWidget:
+<<<<<<< HEAD
         """第 2 步：LLM 配置。"""
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -508,11 +665,29 @@ class OnboardingWizard(QDialog):
         layout.addWidget(self.combo_provider)
         layout.addWidget(QLabel("API Key"))
         layout.addWidget(self.edit_api_key)
+=======
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(35, 30, 35, 10)
+        layout.setSpacing(10)
+
+        layout.addWidget(self._section_title("📂 选择需要监控的目录"))
+        layout.addWidget(self._body_label("选中的目录将被持续监控，新文件出现时自动提醒您归类："))
+
+        self.cb_dirs = {}
+        for name, path in self.default_dirs.items():
+            display = {"Desktop": "🖥️ 桌面", "Downloads": "⬇️ 下载", "Documents": "📄 文档"}.get(name, name)
+            cb = QCheckBox(f"{display}  ({path})")
+            cb.setChecked(True)
+            layout.addWidget(cb)
+            self.cb_dirs[path] = cb
+>>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
 
         layout.addStretch()
         return page
 
     def _build_page3(self) -> QWidget:
+<<<<<<< HEAD
         """第 3 步：监听目录与启动偏好。"""
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -538,6 +713,24 @@ class OnboardingWizard(QDialog):
         layout.addWidget(self.cb_startup)
 
         self.cb_shortcut = QCheckBox("在桌面生成快捷入口图标")
+=======
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(35, 30, 35, 10)
+        layout.setSpacing(14)
+
+        layout.addWidget(self._section_title("✅ 配置完成，准备就绪！"))
+        layout.addWidget(self._body_label(
+            "Autosorter 将立即开始守护您配置的目录。\n"
+            "您可随时通过右边托盘图标右键菜单来修改设置、执行全盘扫描或退出引擎。"
+        ))
+
+        self.cb_startup = QCheckBox("🚀 随 Windows 开机自动在后台启动（推荐）")
+        self.cb_startup.setChecked(True)
+        layout.addWidget(self.cb_startup)
+
+        self.cb_shortcut = QCheckBox("📌 在桌面生成快捷入口图标")
+>>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
         self.cb_shortcut.setChecked(True)
         layout.addWidget(self.cb_shortcut)
 
@@ -551,7 +744,11 @@ class OnboardingWizard(QDialog):
             self.lbl_step.setText(f"第 {idx + 2} 步，共 3 步")
             self.btn_back.setVisible(True)
             if idx + 1 == 2:
+<<<<<<< HEAD
                 self.btn_next.setText("开始使用")
+=======
+                self.btn_next.setText("🎉 开始使用")
+>>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
         else:
             self._finish()
 
@@ -560,13 +757,18 @@ class OnboardingWizard(QDialog):
         if idx > 0:
             self.stack.setCurrentIndex(idx - 1)
             self.lbl_step.setText(f"第 {idx} 步，共 3 步")
+<<<<<<< HEAD
             self.btn_next.setText("下一步")
+=======
+            self.btn_next.setText("下一步 →")
+>>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
             if idx == 1:
                 self.btn_back.setVisible(False)
 
     def _finish(self):
         # 收集勾选的监控目录
         selected = [path for path, cb in self.cb_dirs.items() if cb.isChecked()]
+<<<<<<< HEAD
         if not selected:
             # 至少保证一个目录被监控
             fallback = self.default_dirs.get("Downloads") or next(iter(self.default_dirs.values()), os.path.expanduser("~"))
@@ -594,6 +796,10 @@ class OnboardingWizard(QDialog):
             },
         }
 
+=======
+        enable_startup = self.cb_startup.isChecked()
+        need_shortcut = self.cb_shortcut.isChecked()
+>>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
         self.sig_finished.emit(selected, self.target_dir, enable_startup)
         self._need_shortcut = need_shortcut
         self.accept()
@@ -601,6 +807,7 @@ class OnboardingWizard(QDialog):
     def _center(self):
         geo = QGuiApplication.primaryScreen().availableGeometry()
         self.move((geo.width() - self.width()) // 2, (geo.height() - self.height()) // 2)
+<<<<<<< HEAD
 
     def _toggle_max_restore(self):
         if self.isMaximized():
@@ -625,3 +832,5 @@ class OnboardingWizard(QDialog):
     def mouseReleaseEvent(self, event):
         self._dragging = False
         super().mouseReleaseEvent(event)
+=======
+>>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
