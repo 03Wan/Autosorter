@@ -1,0 +1,1 @@
+"""Onboarding window placeholder."""

@@ -1,0 +1,1 @@
+"""File item model placeholder."""

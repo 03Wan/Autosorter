@@ -1,0 +1,15 @@
+﻿pillow==12.1.1
+
+PyQt6==6.10.2
+
+PyQt6-Qt6==6.10.2
+
+PyQt6_sip==13.11.1
+
+Send2Trash==2.1.0
+
+watchdog==6.0.0
+
+
+send2trash
+requests>=2.31.0

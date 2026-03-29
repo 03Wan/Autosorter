@@ -1,0 +1,22 @@
+{
+  "providers": [
+    {
+      "id": "openai",
+      "name": "OpenAI",
+      "base_url": "https://api.openai.com/v1",
+      "default_model": "gpt-4o-mini"
+    },
+    {
+      "id": "deepseek",
+      "name": "DeepSeek",
+      "base_url": "https://api.deepseek.com/v1",
+      "default_model": "deepseek-chat"
+    },
+    {
+      "id": "zhipu",
+      "name": "智谱 AI",
+      "base_url": "https://open.bigmodel.cn/api/paas/v4",
+      "default_model": "glm-4-flash"
+    }
+  ]
+}
