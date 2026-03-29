@@ -1,0 +1,1 @@
+"""Window state helper placeholder."""

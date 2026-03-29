@@ -1,0 +1,1 @@
+"""Autosorter application package."""

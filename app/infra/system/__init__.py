@@ -1,0 +1,1 @@
+"""Infrastructure system package placeholder."""

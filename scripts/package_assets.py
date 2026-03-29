@@ -1,0 +1,1 @@
+"""Asset packaging script placeholder."""
