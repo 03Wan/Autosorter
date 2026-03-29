@@ -2,7 +2,6 @@ import os
 import json
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-<<<<<<< HEAD
     QWidget, QListWidget, QListWidgetItem, QLineEdit, QFrame,
     QSpinBox, QComboBox, QFileDialog, QMessageBox, QAbstractItemView,
     QScrollArea
@@ -13,16 +12,6 @@ from PyQt6.QtCore import QPoint
 
 import config as cfg
 from ui import get_current_theme, get_app_icon_path, FONT_TITLE, FONT_SUBTITLE, BUTTON_HEIGHT
-=======
-    QWidget, QListWidget, QListWidgetItem, QLineEdit,
-    QSpinBox, QComboBox, QFileDialog, QMessageBox
-)
-from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QGuiApplication
-
-import config as cfg
-from ui import get_current_theme
->>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
 
 
 RUNTIME_CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
@@ -58,7 +47,6 @@ def _load_providers() -> list[dict]:
         return []
 
 
-<<<<<<< HEAD
 def _default_providers() -> list[dict]:
     return [
         {"id": "openai", "name": "OpenAI", "base_url": "https://api.openai.com/v1", "default_model": "gpt-4o-mini"},
@@ -101,34 +89,17 @@ def _settings_stylesheet(theme: dict) -> str:
         QLabel {{ background: transparent; border: none; font-size: 13px; }}
         QLabel.section {{
             font-size: {FONT_SUBTITLE}px; font-weight: 900;
-=======
-def _settings_stylesheet(theme: dict) -> str:
-    return f"""
-        QDialog, QWidget {{
-            background-color: {theme['bg_color']};
-            color: {theme['text_color']};
-            font-family: "Microsoft YaHei", "Segoe UI";
-        }}
-        QLabel {{ background: transparent; border: none; font-size: 13px; }}
-        QLabel.section {{
-            font-size: 14px; font-weight: 900;
->>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
             color: {theme['accent']};
             padding-bottom: 4px;
         }}
         QListWidget {{
-<<<<<<< HEAD
             background-color: {list_bg};
-=======
-            background-color: {theme['list_bg']};
->>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
             border: 1px solid {theme['border_color']};
             border-radius: 8px;
             padding: 6px;
             font-size: 13px;
             color: {theme['text_color']};
         }}
-<<<<<<< HEAD
         QListWidget::item {{
             padding: 8px;
             border-radius: 4px;
@@ -176,17 +147,6 @@ def _settings_stylesheet(theme: dict) -> str:
         QSpinBox::up-button, QSpinBox::down-button {{
             width: 20px;
             border-left: 1px solid {theme['border_color']};
-=======
-        QListWidget::item {{ padding: 8px; border-radius: 4px; }}
-        QListWidget::item:selected {{ background-color: {theme['list_select']}; }}
-        QLineEdit, QSpinBox, QComboBox {{
-            background-color: {theme['list_bg']};
-            border: 1px solid {theme['border_color']};
-            border-radius: 6px;
-            padding: 8px;
-            color: {theme['text_color']};
-            font-size: 13px;
->>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
         }}
         QLineEdit:focus, QSpinBox:focus, QComboBox:focus {{
             border: 1px solid #89B4FA;
@@ -196,34 +156,23 @@ def _settings_stylesheet(theme: dict) -> str:
             color: {theme['btn_text']};
             border: none; padding: 10px 20px;
             border-radius: 7px;
-<<<<<<< HEAD
             font-weight: 900; font-size: {FONT_SUBTITLE}px;
             min-height: {BUTTON_HEIGHT}px;
-=======
-            font-weight: 900; font-size: 13px;
->>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
         }}
         QPushButton:hover {{ background-color: {theme['list_select']}; }}
         QPushButton#btnSmall {{
             background-color: {theme['btn_cancel_bg']};
             color: {theme['btn_cancel_txt']};
             border: 1px solid {theme['border_color']};
-<<<<<<< HEAD
             padding: 6px 10px;
             font-weight: normal;
             font-size: 12px;
             min-height: 36px;
-=======
-            padding: 6px 14px;
-            font-weight: normal;
-            font-size: 12px;
->>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
         }}
         QPushButton#btnSmall:hover {{ border: 1px solid {theme['text_color']}; }}
         QPushButton#btnDanger {{
             background-color: #F38BA8;
             color: #FFFFFF;
-<<<<<<< HEAD
             padding: 6px 10px;
             font-size: 12px;
             min-height: 36px;
@@ -275,12 +224,6 @@ def _settings_stylesheet(theme: dict) -> str:
             color: {theme['btn_cancel_txt']};
             border: 1px solid {theme['border_color']};
         }}
-=======
-            padding: 6px 14px;
-            font-size: 12px;
-        }}
-        QPushButton#btnDanger:hover {{ background-color: #E64553; }}
->>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
     """
 
 
@@ -291,18 +234,13 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.app_config = app_config
         self.runtime_config = _load_runtime_config()
-<<<<<<< HEAD
         self.providers = _load_providers() or _default_providers()
         self._dragging = False
         self._drag_offset = QPoint()
-=======
-        self.providers = _load_providers()
->>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
         self.init_ui()
         self._center()
 
     def init_ui(self):
-<<<<<<< HEAD
         self.setWindowTitle("Autosorter 设置")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
         icon_path = get_app_icon_path()
@@ -314,11 +252,6 @@ class SettingsDialog(QDialog):
         )
         self.resize(760, 700)
         self.setMinimumSize(680, 620)
-=======
-        self.setWindowTitle("⚙️ Autosorter 设置")
-        self.setFixedSize(580, 540)
-        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Dialog)
->>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
 
         theme = get_current_theme()
         self.setStyleSheet(_settings_stylesheet(theme))
@@ -327,7 +260,6 @@ class SettingsDialog(QDialog):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
-<<<<<<< HEAD
         root_card = QFrame()
         root_card.setObjectName("rootCard")
         root_layout = QVBoxLayout(root_card)
@@ -360,17 +292,6 @@ class SettingsDialog(QDialog):
         hl.addWidget(self.btn_max)
         hl.addWidget(self.btn_close)
         root_layout.addWidget(header)
-=======
-        # 标题栏
-        header = QWidget()
-        header.setFixedHeight(55)
-        header.setStyleSheet(f"background-color: {theme['list_select']};")
-        hl = QHBoxLayout(header)
-        title = QLabel("  ⚙️  设置")
-        title.setStyleSheet(f"font-size: 18px; font-weight: 900; color: {theme['text_color']}; background: transparent; border: none;")
-        hl.addWidget(title)
-        outer.addWidget(header)
->>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
 
         content = QWidget()
         layout = QVBoxLayout(content)
@@ -378,7 +299,6 @@ class SettingsDialog(QDialog):
         layout.setSpacing(16)
 
         # ---- 监控目录 ----
-<<<<<<< HEAD
         lbl1 = QLabel("监控目录")
         lbl1.setStyleSheet(f"font-size: {FONT_SUBTITLE}px; font-weight: 900; color: {theme['accent']}; background: transparent; border: none;")
         layout.addWidget(lbl1)
@@ -390,20 +310,11 @@ class SettingsDialog(QDialog):
         self.list_dirs.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
         self.list_dirs.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.list_dirs.verticalScrollBar().setSingleStep(12)
-=======
-        lbl1 = QLabel("📂 监控目录")
-        lbl1.setStyleSheet(f"font-size: 14px; font-weight: 900; color: {theme['accent']}; background: transparent; border: none;")
-        layout.addWidget(lbl1)
-
-        self.list_dirs = QListWidget()
-        self.list_dirs.setFixedHeight(110)
->>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
         for d in cfg.get_watch_dirs(self.app_config):
             self.list_dirs.addItem(QListWidgetItem(d))
         layout.addWidget(self.list_dirs)
 
         dir_btns = QHBoxLayout()
-<<<<<<< HEAD
         dir_btns.setContentsMargins(0, 2, 0, 8)
         dir_btns.setSpacing(10)
         btn_add_dir = QPushButton("添加目录")
@@ -422,43 +333,19 @@ class SettingsDialog(QDialog):
         # ---- 排除规则 ----
         lbl2 = QLabel("排除规则（逗号分隔，如：.git, node_modules）")
         lbl2.setStyleSheet(f"font-size: {FONT_SUBTITLE}px; font-weight: 900; color: {theme['accent']}; background: transparent; border: none;")
-=======
-        btn_add_dir = QPushButton("➕ 添加目录")
-        btn_add_dir.setObjectName("btnSmall")
-        btn_add_dir.clicked.connect(self.add_dir)
-        btn_rm_dir = QPushButton("🗑 删除选中")
-        btn_rm_dir.setObjectName("btnDanger")
-        btn_rm_dir.clicked.connect(self.remove_dir)
-        dir_btns.addWidget(btn_add_dir)
-        dir_btns.addWidget(btn_rm_dir)
-        dir_btns.addStretch()
-        layout.addLayout(dir_btns)
-
-        # ---- 排除规则 ----
-        lbl2 = QLabel("🚫 排除规则（逗号分隔，如：.git, node_modules）")
-        lbl2.setStyleSheet(f"font-size: 14px; font-weight: 900; color: {theme['accent']}; background: transparent; border: none;")
->>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
         layout.addWidget(lbl2)
         self.edit_exclude = QLineEdit(",".join(cfg.get_exclude_patterns(self.app_config)))
         layout.addWidget(self.edit_exclude)
 
         # ---- 缓冲时间 ----
         row = QHBoxLayout()
-<<<<<<< HEAD
         lbl3 = QLabel("文件缓冲时间（毫秒）：")
-=======
-        lbl3 = QLabel("⏱ 文件缓冲时间（毫秒）：")
->>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
         lbl3.setStyleSheet(f"background: transparent; border: none; color: {theme['text_color']};")
         self.spin_buf = QSpinBox()
         self.spin_buf.setRange(500, 30000)
         self.spin_buf.setSingleStep(500)
         self.spin_buf.setValue(cfg.get_buffer_ms(self.app_config))
-<<<<<<< HEAD
         self.spin_buf.setFixedWidth(126)
-=======
-        self.spin_buf.setFixedWidth(100)
->>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
         row.addWidget(lbl3)
         row.addWidget(self.spin_buf)
         row.addStretch()
@@ -466,17 +353,10 @@ class SettingsDialog(QDialog):
 
         # ---- 主题 ----
         row2 = QHBoxLayout()
-<<<<<<< HEAD
         lbl4 = QLabel("界面主题：")
         lbl4.setStyleSheet(f"background: transparent; border: none; color: {theme['text_color']};")
         self.combo_theme = QComboBox()
         self.combo_theme.addItems(["浅色模式", "深色模式"])
-=======
-        lbl4 = QLabel("🎨 界面主题：")
-        lbl4.setStyleSheet(f"background: transparent; border: none; color: {theme['text_color']};")
-        self.combo_theme = QComboBox()
-        self.combo_theme.addItems(["light（日间模式）", "dark（暗夜模式）"])
->>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
         cur_theme = cfg.get_theme(self.app_config)
         self.combo_theme.setCurrentIndex(0 if cur_theme == "light" else 1)
         self.combo_theme.setFixedWidth(200)
@@ -486,13 +366,8 @@ class SettingsDialog(QDialog):
         layout.addLayout(row2)
 
         # ---- LLM Provider & API Key ----
-<<<<<<< HEAD
         lbl5 = QLabel("LLM 配置")
         lbl5.setStyleSheet(f"font-size: {FONT_SUBTITLE}px; font-weight: 900; color: {theme['accent']}; background: transparent; border: none;")
-=======
-        lbl5 = QLabel("🤖 LLM 配置")
-        lbl5.setStyleSheet(f"font-size: 14px; font-weight: 900; color: {theme['accent']}; background: transparent; border: none;")
->>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
         layout.addWidget(lbl5)
 
         row3 = QHBoxLayout()
@@ -501,18 +376,8 @@ class SettingsDialog(QDialog):
         if self.providers:
             for p in self.providers:
                 self.combo_provider.addItem(f"{p.get('name', 'Unknown')} ({p.get('id', '')})", p)
-<<<<<<< HEAD
         self.combo_provider.setEditable(False)
         self.combo_provider.setMaxVisibleItems(12)
-=======
-        else:
-            self.combo_provider.addItem("OpenAI (openai)", {
-                "id": "openai",
-                "name": "OpenAI",
-                "base_url": "https://api.openai.com/v1",
-                "default_model": "gpt-4o-mini",
-            })
->>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
         row3.addWidget(self.combo_provider)
         row3.addStretch()
         layout.addLayout(row3)
@@ -532,7 +397,6 @@ class SettingsDialog(QDialog):
                 break
 
         layout.addStretch()
-<<<<<<< HEAD
 
         content_scroll = QScrollArea()
         content_scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -563,32 +427,12 @@ class SettingsDialog(QDialog):
         bl.addWidget(btn_save)
         root_layout.addWidget(bottom)
         outer.addWidget(root_card)
-=======
-        outer.addWidget(content, stretch=1)
-
-        # ---- 底部按钮 ----
-        bottom = QWidget()
-        bottom.setFixedHeight(65)
-        bottom.setStyleSheet(f"border-top: 1px solid {theme['border_color']};")
-        bl = QHBoxLayout(bottom)
-        bl.setContentsMargins(28, 12, 28, 12)
-        bl.addStretch()
-        btn_cancel = QPushButton("取消")
-        btn_cancel.setObjectName("btnSmall")
-        btn_cancel.clicked.connect(self.reject)
-        btn_save = QPushButton("✅ 保存设置")
-        btn_save.clicked.connect(self.save)
-        bl.addWidget(btn_cancel)
-        bl.addWidget(btn_save)
-        outer.addWidget(bottom)
->>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
 
     def add_dir(self):
         path = QFileDialog.getExistingDirectory(self, "选择要监控的目录", os.path.expanduser("~"))
         if path:
             for i in range(self.list_dirs.count()):
                 if self.list_dirs.item(i).text() == path:
-<<<<<<< HEAD
                     item = self.list_dirs.item(i)
                     self.list_dirs.setCurrentItem(item)
                     self.list_dirs.scrollToItem(item)
@@ -597,10 +441,6 @@ class SettingsDialog(QDialog):
             self.list_dirs.addItem(item)
             self.list_dirs.setCurrentItem(item)
             self.list_dirs.scrollToItem(item)
-=======
-                    return  # 已存在，不重复添加
-            self.list_dirs.addItem(QListWidgetItem(path))
->>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
 
     def remove_dir(self):
         for item in self.list_dirs.selectedItems():
@@ -638,7 +478,6 @@ class SettingsDialog(QDialog):
     def _center(self):
         geo = QGuiApplication.primaryScreen().availableGeometry()
         self.move((geo.width() - self.width()) // 2, (geo.height() - self.height()) // 2)
-<<<<<<< HEAD
 
     def _toggle_max_restore(self):
         if self.isMaximized():
@@ -663,5 +502,3 @@ class SettingsDialog(QDialog):
     def mouseReleaseEvent(self, event):
         self._dragging = False
         super().mouseReleaseEvent(event)
-=======
->>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d

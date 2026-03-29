@@ -1,7 +1,6 @@
 import os
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-<<<<<<< HEAD
     QWidget, QFrame, QTableWidget, QTableWidgetItem, QHeaderView,
     QLineEdit, QComboBox, QMessageBox,
     QAbstractItemView
@@ -28,25 +27,6 @@ def _history_stylesheet(theme: dict) -> str:
         }}
         QLabel.title {{
             font-size: {FONT_TITLE}px; font-weight: 900;
-=======
-    QWidget, QTableWidget, QTableWidgetItem, QHeaderView,
-    QAbstractItemView
-)
-from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QGuiApplication, QColor, QFont
-
-from ui import get_current_theme, apply_theme
-
-def _history_stylesheet(theme: dict) -> str:
-    return f"""
-        QDialog, QWidget {{
-            background-color: {theme['bg_color']};
-            color: {theme['text_color']};
-            font-family: "Microsoft YaHei", "Segoe UI";
-        }}
-        QLabel.title {{
-            font-size: 18px; font-weight: 900;
->>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
             color: {theme['accent']};
             background: transparent; border: none;
         }}
@@ -55,11 +35,7 @@ def _history_stylesheet(theme: dict) -> str:
             gridline-color: {theme['border_color']};
             border: 1px solid {theme['border_color']};
             border-radius: 8px;
-<<<<<<< HEAD
             font-size: {FONT_SUBTITLE}px;
-=======
-            font-size: 12px;
->>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
             color: {theme['text_color']};
             outline: none;
         }}
@@ -73,11 +49,7 @@ def _history_stylesheet(theme: dict) -> str:
         }}
         QHeaderView::section {{
             background-color: {theme['list_hover']};
-<<<<<<< HEAD
             color: {theme['text_color']};
-=======
-            color: {theme['btn_cancel_txt']};
->>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
             padding: 8px;
             border: none;
             border-right: 1px solid {theme['border_color']};
@@ -88,12 +60,8 @@ def _history_stylesheet(theme: dict) -> str:
             color: {theme['btn_text']};
             border: none; padding: 10px 20px;
             border-radius: 7px;
-<<<<<<< HEAD
             font-weight: 900; font-size: {FONT_SUBTITLE}px;
             min-height: {BUTTON_HEIGHT}px;
-=======
-            font-weight: 900; font-size: 13px;
->>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
         }}
         QPushButton:hover {{ background-color: {theme['list_select']}; }}
         QPushButton#btnClose {{
@@ -101,7 +69,6 @@ def _history_stylesheet(theme: dict) -> str:
             color: {theme['btn_cancel_txt']};
             border: 1px solid {theme['border_color']};
         }}
-<<<<<<< HEAD
         QPushButton#windowBtn {{
             background-color: {theme['btn_bg']};
             color: {theme['btn_text']};
@@ -147,20 +114,11 @@ class HistoryDialog(QDialog):
         self._all_history: list[dict] = []
         self._dragging = False
         self._drag_offset = QPoint()
-=======
-    """
-
-class HistoryDialog(QDialog):
-    def __init__(self, db, parent=None):
-        super().__init__(parent)
-        self.db = db
->>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
         self.init_ui()
         self.refresh_data()
         self._center()
 
     def init_ui(self):
-<<<<<<< HEAD
         self.setWindowTitle("Autosorter - 历史记录")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         icon_path = get_app_icon_path()
@@ -172,16 +130,11 @@ class HistoryDialog(QDialog):
         )
         self.resize(980, 620)
         self.setMinimumSize(820, 520)
-=======
-        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Dialog)
-        self.setFixedSize(850, 520)
->>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
         
         theme = get_current_theme()
         self.setStyleSheet(_history_stylesheet(theme))
 
         outer = QVBoxLayout(self)
-<<<<<<< HEAD
         outer.setContentsMargins(10, 10, 10, 10)
         outer.setSpacing(0)
 
@@ -213,19 +166,10 @@ class HistoryDialog(QDialog):
         # Header
         hl = QHBoxLayout()
         title = QLabel("操作历史记录（最近 100 条）")
-=======
-        outer.setContentsMargins(25, 25, 25, 25)
-        outer.setSpacing(15)
-
-        # Header
-        hl = QHBoxLayout()
-        title = QLabel("📋 操作历史记录 (最近 100 条)")
->>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
         title.setObjectName("title")
         title.setContentsMargins(0, 0, 0, 10)
         hl.addWidget(title)
         hl.addStretch()
-<<<<<<< HEAD
         self.btn_refresh = QPushButton("刷新")
         self.btn_refresh.setFixedWidth(96)
         self.btn_refresh.clicked.connect(self.refresh_data)
@@ -250,23 +194,14 @@ class HistoryDialog(QDialog):
         fl.addWidget(self.combo_filter)
         fl.addWidget(self.edit_filter, stretch=1)
         body.addLayout(fl)
-=======
-        outer.addLayout(hl)
->>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
 
         # Table
         self.table = QTableWidget()
         self.table.setColumnCount(4)
-<<<<<<< HEAD
         self.table.setHorizontalHeaderLabels(["时间", "原始路径 / 动作", "目标路径", "类型"])
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-=======
-        self.table.setHorizontalHeaderLabels(["⏰ 时间", "📑 原始路径 / 动作", "🎯 目标路径", "🛠 类型"])
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
->>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
         self.table.setShowGrid(False)
         self.table.verticalHeader().setVisible(False)
         
@@ -276,7 +211,6 @@ class HistoryDialog(QDialog):
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         
-<<<<<<< HEAD
         body.addWidget(self.table)
 
         # Bottom
@@ -289,19 +223,10 @@ class HistoryDialog(QDialog):
         bl.addWidget(self.btn_undo_multi)
         bl.addStretch()
         self.btn_close = QPushButton("关闭")
-=======
-        outer.addWidget(self.table)
-
-        # Bottom
-        bl = QHBoxLayout()
-        bl.addStretch()
-        self.btn_close = QPushButton("退出查看")
->>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
         self.btn_close.setObjectName("btnClose")
         self.btn_close.setFixedWidth(120)
         self.btn_close.clicked.connect(self.close)
         bl.addWidget(self.btn_close)
-<<<<<<< HEAD
         body.addLayout(bl)
         outer.addWidget(root_card)
 
@@ -333,18 +258,6 @@ class HistoryDialog(QDialog):
             # 时间
             t_item = QTableWidgetItem(row['ts'])
             t_item.setData(Qt.ItemDataRole.UserRole, row)
-=======
-        outer.addLayout(bl)
-
-    def refresh_data(self):
-        history = self.db.get_history(100)
-        self.table.setRowCount(len(history))
-        
-        theme = get_current_theme()
-        for i, row in enumerate(history):
-            # 时间
-            t_item = QTableWidgetItem(row['ts'])
->>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
             self.table.setItem(i, 0, t_item)
             
             # 原始
@@ -360,25 +273,18 @@ class HistoryDialog(QDialog):
             # 类型映射
             op_map = {
                 'move': '📦 归类',
-<<<<<<< HEAD
                 'new': '📁 新建归类',
-=======
->>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
                 'rename': '✏️ 重命名',
                 'delete': '🗑️ 删除',
                 'undo': '⏪ 撤销'
             }
             type_text = op_map.get(row['op_type'], row['op_type'])
-<<<<<<< HEAD
             if (row.get('op_type') or '').lower() == 'delete' and (row.get('new_path') or '').upper() == 'VOID':
                 type_text = '🗑️ 删除（不可撤销）'
-=======
->>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d
             type_item = QTableWidgetItem(type_text)
             type_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.table.setItem(i, 3, type_item)
 
-<<<<<<< HEAD
     def _selected_records(self) -> list[dict]:
         rows = sorted({idx.row() for idx in self.table.selectionModel().selectedRows()})
         records: list[dict] = []
@@ -459,8 +365,3 @@ class HistoryDialog(QDialog):
     def mouseReleaseEvent(self, event):
         self._dragging = False
         super().mouseReleaseEvent(event)
-=======
-    def _center(self):
-        geo = QGuiApplication.primaryScreen().availableGeometry()
-        self.move((geo.width() - self.width()) // 2, (geo.height() - self.height()) // 2)
->>>>>>> 39789e80306a9d141869f3a5d484dc14cd3f112d

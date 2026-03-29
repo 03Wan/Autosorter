@@ -6,18 +6,22 @@ echo ===================================================
 cd /d "%~dp0"
 
 echo [Step 1] Installing / verifying dependencies...
-python -m pip install pyinstaller Pillow PyQt6 watchdog send2trash --quiet
+python -m pip install pyinstaller PyQt6 watchdog send2trash --quiet
 
 echo [Step 2] Cleaning up old build files...
 if exist "dist" rmdir /s /q "dist"
 if exist "build" rmdir /s /q "build"
 if exist "Autosorter.spec" del /q "Autosorter.spec"
 
-echo [Step 3] Generating high-quality app icon...
+echo [Step 3] Verifying root app.ico...
 python icon_gen.py
+if errorlevel 1 (
+    echo ERROR: app.ico is missing or invalid. Build aborted.
+    exit /b 1
+)
 
 echo [Step 4] Packaging into a single clean EXE...
-pyinstaller --noconfirm --noconsole --onefile --clean --name "Autosorter" --icon "app.ico" --add-data "app.ico;." main.py
+pyinstaller --noconfirm --noconsole --onefile --clean --name "Autosorter" --icon "%~dp0app.ico" --add-data "%~dp0app.ico;." main.py
 
 echo [Step 5] Moving EXE to project root...
 if exist "dist\Autosorter.exe" (
