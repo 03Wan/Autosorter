@@ -55,6 +55,31 @@ def _history_stylesheet(theme: dict) -> str:
             border-right: 1px solid {theme['border_color']};
             font-weight: bold;
         }}
+        QLineEdit, QComboBox {{
+            background-color: {theme['list_bg']};
+            border: 1px solid {theme['border_color']};
+            border-radius: 6px;
+            padding: 7px 10px;
+            color: {theme['text_color']};
+            font-size: {FONT_SUBTITLE}px;
+        }}
+        QLineEdit:focus, QComboBox:focus {{
+            border: 1px solid #89B4FA;
+        }}
+        QComboBox::drop-down {{
+            border: none;
+            width: 26px;
+            background: transparent;
+        }}
+        QComboBox QAbstractItemView {{
+            background-color: {theme['list_bg']};
+            color: {theme['text_color']};
+            border: 1px solid {theme['border_color']};
+            selection-background-color: {theme['list_select']};
+            selection-color: {theme['text_color']};
+            outline: none;
+            padding: 4px;
+        }}
         QPushButton {{
             background-color: {theme['btn_bg']};
             color: {theme['btn_text']};
@@ -123,7 +148,20 @@ class HistoryDialog(QDialog):
         self._embedded_mode = embedded
 
     def refresh_theme(self):
-        self.setStyleSheet(_history_stylesheet(get_current_theme()))
+        theme = get_current_theme()
+        self.setStyleSheet(_history_stylesheet(theme))
+        if hasattr(self, "combo_filter"):
+            self.combo_filter.view().setStyleSheet(
+                f"""
+                QAbstractItemView {{
+                    background-color: {theme['list_bg']};
+                    color: {theme['text_color']};
+                    border: 1px solid {theme['border_color']};
+                    selection-background-color: {theme['list_select']};
+                    selection-color: {theme['text_color']};
+                }}
+                """
+            )
 
     def init_ui(self):
         self.setWindowTitle("Autosorter - 历史记录")
@@ -155,10 +193,13 @@ class HistoryDialog(QDialog):
         header_bar.addStretch()
         self.btn_min = QPushButton("−")
         self.btn_min.setObjectName("windowBtn")
+        self.btn_min.setToolTip("最小化")
         self.btn_max = QPushButton("□")
         self.btn_max.setObjectName("windowBtn")
+        self.btn_max.setToolTip("最大化/还原")
         self.btn_close_win = QPushButton("×")
         self.btn_close_win.setObjectName("windowBtnClose")
+        self.btn_close_win.setToolTip("关闭")
         self.btn_min.setFixedSize(40, 34)
         self.btn_max.setFixedSize(40, 34)
         self.btn_close_win.setFixedSize(40, 34)
@@ -286,8 +327,6 @@ class HistoryDialog(QDialog):
                 'undo': '⏪ 撤销'
             }
             type_text = op_map.get(row['op_type'], row['op_type'])
-            if (row.get('op_type') or '').lower() == 'delete' and (row.get('new_path') or '').upper() == 'VOID':
-                type_text = '🗑️ 删除（不可撤销）'
             type_item = QTableWidgetItem(type_text)
             type_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.table.setItem(i, 3, type_item)
@@ -323,10 +362,10 @@ class HistoryDialog(QDialog):
         undoable = [
             r for r in records
             if (r.get("op_type") or "").lower() in ("move", "new", "rename")
-            or ((r.get("op_type") or "").lower() == "delete" and (r.get("new_path") or "").upper() != "VOID")
+            or (r.get("op_type") or "").lower() == "delete"
         ]
         if not undoable:
-            QMessageBox.information(None, "不可撤销", "当前选中记录不支持撤销（旧删除记录或撤销记录无法恢复）")
+            QMessageBox.information(None, "不可撤销", "当前选中记录不支持撤销（例如撤销记录本身）")
             return
         self.sig_undo_records.emit(undoable)
 
@@ -338,7 +377,7 @@ class HistoryDialog(QDialog):
         undoable = [
             r for r in records
             if (r.get("op_type") or "").lower() in ("move", "new", "rename")
-            or ((r.get("op_type") or "").lower() == "delete" and (r.get("new_path") or "").upper() != "VOID")
+            or (r.get("op_type") or "").lower() == "delete"
         ]
         if not undoable:
             QMessageBox.information(None, "不可撤销", "当前筛选结果不包含可撤销记录")

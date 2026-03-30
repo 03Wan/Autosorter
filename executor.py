@@ -134,6 +134,13 @@ class FileExecutor:
         is_weak = top_hit < 2 or confidence < 0.6
         return rec_path, rec_name, is_weak
 
+    def get_extension_target_dir(self, file_path: str) -> tuple[str, str]:
+        """按文件扩展名返回归档目录（扫描批量场景专用）。"""
+        _, ext = os.path.splitext(file_path or "")
+        ext_name = ext[1:].upper() if ext else "无后缀"
+        folder_name = os.path.join("按扩展名", ext_name)
+        return os.path.join(self.base_target_dir, folder_name), folder_name
+
     def get_llm_folder_candidates(self) -> list[str]:
         """为 LLM 提供用户常用文件夹名候选。"""
         candidates: list[str] = []
@@ -209,22 +216,84 @@ class FileExecutor:
 $target = '{original_path.replace("'", "''")}'
 $targetDir = '{original_dir.replace("'", "''")}'
 $targetName = '{original_name.replace("'", "''")}'
+
+function Normalize-PathText([string]$p) {{
+    if (-not $p) {{ return '' }}
+    return $p.Trim().TrimEnd('\\').ToLowerInvariant()
+}}
+
+function Try-RestoreItem($item) {{
+    if (-not $item) {{ return $false }}
+
+    $verbs = @()
+    try {{
+        $verbs = @($item.Verbs() | ForEach-Object {{ $_.Name }})
+    }} catch {{}}
+
+    $restoreVerbs = @()
+    foreach ($v in $verbs) {{
+        if ($v -match '还原|restore') {{
+            $restoreVerbs += $v
+        }}
+    }}
+    if ($restoreVerbs.Count -eq 0) {{
+        $restoreVerbs = @('还原','Restore','&Restore')
+    }}
+
+    foreach ($verb in $restoreVerbs) {{
+        try {{ $item.InvokeVerb($verb) }} catch {{}}
+        Start-Sleep -Milliseconds 160
+        if (Test-Path $target) {{ return $true }}
+    }}
+    return $false
+}}
+
 $shell = New-Object -ComObject Shell.Application
 $bin = $shell.Namespace(0xA)
-$ok = $false
-foreach ($it in @($bin.Items())) {{
-  $name = $bin.GetDetailsOf($it, 0)
-  $orig = $bin.GetDetailsOf($it, 1)
-  if ($name -eq $targetName -and $orig -eq $targetDir) {{
-    foreach ($verb in @('还原','Restore','&Restore')) {{
-      try {{ $it.InvokeVerb($verb) }} catch {{}}
-      Start-Sleep -Milliseconds 120
-      if (Test-Path $target) {{ $ok = $true; break }}
-    }}
-    if ($ok) {{ break }}
-  }}
+if (-not $bin) {{
+    Write-Output 'MISS'
+    exit 0
 }}
-if ($ok) {{ Write-Output 'OK' }} else {{ Write-Output 'MISS' }}
+
+$nameCol = 0
+$origCol = 1
+for ($i = 0; $i -lt 40; $i++) {{
+    $header = $bin.GetDetailsOf($null, $i)
+    if ($header -match 'Name|名称') {{ $nameCol = $i }}
+    if ($header -match 'Original Location|原始位置') {{ $origCol = $i }}
+}}
+
+$targetDirNorm = Normalize-PathText $targetDir
+$candidatesStrict = @()
+$candidatesLoose = @()
+
+foreach ($it in @($bin.Items())) {{
+    $name = $bin.GetDetailsOf($it, $nameCol)
+    if ($name -ne $targetName) {{
+        continue
+    }}
+
+    $candidatesLoose += $it
+
+    $orig = $bin.GetDetailsOf($it, $origCol)
+    if ((Normalize-PathText $orig) -eq $targetDirNorm) {{
+        $candidatesStrict += $it
+    }}
+}}
+
+$ok = $false
+foreach ($it in $candidatesStrict) {{
+    if (Try-RestoreItem $it) {{ $ok = $true; break }}
+}}
+
+if (-not $ok) {{
+    # 兜底：某些系统 Original Location 列读取不稳定，改为同名尝试。
+    foreach ($it in $candidatesLoose) {{
+        if (Try-RestoreItem $it) {{ $ok = $true; break }}
+    }}
+}}
+
+if ($ok -or (Test-Path $target)) {{ Write-Output 'OK' }} else {{ Write-Output 'MISS' }}
 """
         try:
             encoded = base64.b64encode(ps.encode("utf-16-le")).decode("ascii")
@@ -234,7 +303,15 @@ if ($ok) {{ Write-Output 'OK' }} else {{ Write-Output 'MISS' }}
                 text=True,
                 check=False,
             )
-            return os.path.exists(original_path) or ("OK" in (result.stdout or ""))
+            restored = os.path.exists(original_path) or ("OK" in (result.stdout or ""))
+            if not restored:
+                logging.error(
+                    "回收站恢复未命中: path=%s, stdout=%s, stderr=%s",
+                    original_path,
+                    (result.stdout or "").strip(),
+                    (result.stderr or "").strip(),
+                )
+            return restored
         except Exception as exc:
             logging.error(f"从回收站恢复失败: {original_path}, err={exc}")
             return False

@@ -8,7 +8,7 @@ from typing import Optional
 
 from PyQt6.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QStyle, QDialog, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTabWidget, QPushButton, QTabBar
 from PyQt6.QtGui import QAction, QIcon
-from PyQt6.QtCore import Qt, QObject, pyqtSignal, QTimer, QLockFile, QDir, QPoint
+from PyQt6.QtCore import Qt, QObject, pyqtSignal, QTimer, QLockFile, QDir, QPoint, QSize
 
 import config as cfg
 from watcher import start_watcher, stop_watcher
@@ -29,7 +29,7 @@ logging.basicConfig(
     datefmt='%Y-%m-%d %H:%M:%S'
 )
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 
 
 def _runtime_base_dir() -> str:
@@ -43,6 +43,9 @@ USER_INIT_MARKER_FILE = os.path.join(_runtime_base_dir(), ".autosorter_user_init
 SHOW_ALL_SIGNAL_FILE = os.path.join(QDir.tempPath(), "Autosorter.show_all.signal")
 INSTALLED_EXE_FILE = os.path.join(_runtime_base_dir(), "Autosorter.exe")
 _single_instance_lock: Optional[QLockFile] = None
+SCAN_EXECUTABLE_EXTENSIONS = {
+    ".exe", ".msi", ".bat", ".cmd", ".com", ".scr", ".ps1", ".vbs", ".jar"
+}
 
 
 def resource_path(relative_path):
@@ -279,11 +282,18 @@ class DetachedTabWindow(QDialog):
 
         self.btn_min = QPushButton("−")
         self.btn_min.setObjectName("detachedWindowBtn")
+        self.btn_min.setToolTip("最小化")
+        self.btn_max = QPushButton("□")
+        self.btn_max.setObjectName("detachedWindowBtn")
+        self.btn_max.setToolTip("最大化/还原")
         self.btn_close = QPushButton("×")
         self.btn_close.setObjectName("detachedWindowBtnClose")
+        self.btn_close.setToolTip("关闭")
         self.btn_min.clicked.connect(lambda: ui_module.animate_minimize(self))
+        self.btn_max.clicked.connect(self._toggle_max_restore)
         self.btn_close.clicked.connect(self.close)
         hl.addWidget(self.btn_min)
+        hl.addWidget(self.btn_max)
         hl.addWidget(self.btn_close)
 
         self.page.setParent(self.root_card)
@@ -356,6 +366,12 @@ class DetachedTabWindow(QDialog):
         self._dragging = False
         super().mouseReleaseEvent(event)
 
+    def _toggle_max_restore(self):
+        if self.isMaximized():
+            self.showNormal()
+        else:
+            self.showMaximized()
+
     def closeEvent(self, event):
         if self.page is not None:
             self.owner.reattach_tab(self.tab_key, self.page)
@@ -378,7 +394,6 @@ class UnifiedWorkspaceWindow(QDialog):
         self._tab_pages: dict[str, QWidget] = {}
         self._detached_windows: dict[str, DetachedTabWindow] = {}
         self._build_ui()
-        self._build_tabs()
         self._center()
 
     def _workspace_stylesheet(self, theme: dict) -> str:
@@ -399,27 +414,61 @@ class UnifiedWorkspaceWindow(QDialog):
                 border-top-left-radius: 18px;
                 border-top-right-radius: 18px;
             }}
+            #tabShell {{
+                background: transparent;
+                padding: 10px 12px 12px 12px;
+            }}
             QTabWidget::pane {{
                 border: 1px solid {theme['border_color']};
-                border-radius: 14px;
+                border-radius: 12px;
                 background: {theme.get('panel_bg', theme['bg_color'])};
-                top: -1px;
+                top: 6px;
+            }}
+            QTabWidget::tab-bar {{
+                alignment: left;
+                left: 8px;
+            }}
+            QTabBar {{
+                background: transparent;
             }}
             QTabBar::tab {{
-                background: {theme['btn_bg']};
-                color: {theme['btn_text']};
+                background: {theme.get('panel_bg', theme['bg_color'])};
+                color: {theme['muted_text']};
                 border: 1px solid {theme['border_color']};
                 border-top-left-radius: 12px;
                 border-top-right-radius: 12px;
-                padding: 10px 22px;
+                border-bottom: 2px solid transparent;
+                padding: 9px 18px;
                 margin-right: 6px;
-                min-height: 38px;
-                min-width: 118px;
+                min-height: 36px;
+                min-width: 108px;
                 font-size: 14px;
                 font-weight: 800;
             }}
+            QTabBar::tab:hover {{
+                background: {theme['list_hover']};
+                color: {theme['text_color']};
+            }}
             QTabBar::tab:selected {{
                 background: {theme['list_select']};
+                color: {theme['text_color']};
+                border-color: {theme['border_color']};
+                border-bottom: 2px solid {theme['accent']};
+            }}
+            QTabBar::tab:!selected {{
+                margin-top: 3px;
+            }}
+            QTabBar QToolButton {{
+                background: {theme['btn_bg']};
+                color: {theme['btn_text']};
+                border: 1px solid {theme['border_color']};
+                border-radius: 8px;
+                min-width: 24px;
+                min-height: 24px;
+                margin: 0 2px;
+            }}
+            QTabBar QToolButton:hover {{
+                background: {theme['list_hover']};
                 color: {theme['text_color']};
             }}
             QTabBar::close-button {{
@@ -436,20 +485,20 @@ class UnifiedWorkspaceWindow(QDialog):
                 border: 1px solid rgba(229, 72, 77, 0.95);
             }}
             QPushButton#tabCloseBtn {{
-                background: rgba(255, 255, 255, 0.20);
-                color: {theme['text_color']};
+                background: transparent;
+                color: {theme['muted_text']};
                 border: 1px solid {theme['border_color']};
                 border-radius: 10px;
-                min-width: 26px;
-                max-width: 26px;
-                min-height: 26px;
-                max-height: 26px;
+                min-width: 24px;
+                max-width: 24px;
+                min-height: 24px;
+                max-height: 24px;
                 padding: 0px;
-                font-size: 14px;
+                font-size: 13px;
                 font-weight: 900;
             }}
             QPushButton#tabCloseBtn:hover {{
-                background: rgba(229, 72, 77, 0.90);
+                background: rgba(229, 72, 77, 0.88);
                 color: #FFFFFF;
                 border: 1px solid rgba(229, 72, 77, 0.95);
             }}
@@ -528,10 +577,13 @@ class UnifiedWorkspaceWindow(QDialog):
 
         self.btn_min = QPushButton("−")
         self.btn_min.setObjectName("windowBtn")
+        self.btn_min.setToolTip("最小化")
         self.btn_max = QPushButton("□")
         self.btn_max.setObjectName("windowBtn")
+        self.btn_max.setToolTip("最大化/还原")
         self.btn_close = QPushButton("×")
         self.btn_close.setObjectName("windowBtnClose")
+        self.btn_close.setToolTip("关闭")
         self.btn_min.clicked.connect(lambda: ui_module.animate_minimize(self))
         self.btn_max.clicked.connect(self._toggle_max_restore)
         self.btn_close.clicked.connect(self.close)
@@ -543,13 +595,29 @@ class UnifiedWorkspaceWindow(QDialog):
         self.tab_widget.setDocumentMode(True)
         self.tab_widget.setTabPosition(QTabWidget.TabPosition.North)
         self.tab_widget.setTabsClosable(True)
+        self.tab_widget.setMovable(True)
+        self.tab_widget.setUsesScrollButtons(True)
+        self.tab_widget.setIconSize(QSize(16, 16))
+        self.tab_widget.tabBar().setElideMode(Qt.TextElideMode.ElideRight)
+        self.tab_widget.tabBar().setExpanding(False)
         self.tab_widget.tabCloseRequested.connect(self._on_tab_close_requested)
+        self.tab_widget.currentChanged.connect(lambda _idx: self._sync_tab_close_buttons())
         tab_bar = DetachableTabBar(self.tab_widget)
+        tab_bar.setElideMode(Qt.TextElideMode.ElideRight)
+        tab_bar.setExpanding(False)
         tab_bar.detach_requested.connect(self.detach_tab_by_index)
         self.tab_widget.setTabBar(tab_bar)
+        self.tab_widget.tabBar().setDrawBase(False)
+        self.tab_widget.tabBar().setUsesScrollButtons(True)
 
         root_layout.addWidget(header)
-        root_layout.addWidget(self.tab_widget)
+        tab_shell = QWidget()
+        tab_shell.setObjectName("tabShell")
+        tab_shell_layout = QVBoxLayout(tab_shell)
+        tab_shell_layout.setContentsMargins(0, 0, 0, 0)
+        tab_shell_layout.setSpacing(0)
+        tab_shell_layout.addWidget(self.tab_widget)
+        root_layout.addWidget(tab_shell)
         outer.addWidget(root)
 
     def _make_tab_container(self):
@@ -565,6 +633,10 @@ class UnifiedWorkspaceWindow(QDialog):
         self._ensure_tab("history")
         self._ensure_tab("settings")
         self._refresh_tab_close_buttons()
+
+    def open_all_tabs(self, current: str = "scan"):
+        self._build_tabs()
+        self.open_tab(current)
 
     def _prepare_panel_for_tab(self, panel: QDialog):
         panel.setWindowFlags(Qt.WindowType.Widget)
@@ -589,9 +661,19 @@ class UnifiedWorkspaceWindow(QDialog):
             close_btn = QPushButton("×")
             close_btn.setObjectName("tabCloseBtn")
             close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            close_btn.setFixedSize(26, 26)
+            close_btn.setToolTip("关闭标签")
+            close_btn.setFixedSize(24, 24)
             close_btn.clicked.connect(lambda _checked=False, b=close_btn: self._close_tab_from_button(b))
             bar.setTabButton(i, QTabBar.ButtonPosition.RightSide, close_btn)
+        self._sync_tab_close_buttons()
+
+    def _sync_tab_close_buttons(self):
+        bar = self.tab_widget.tabBar()
+        current = self.tab_widget.currentIndex()
+        for i in range(self.tab_widget.count()):
+            btn = bar.tabButton(i, QTabBar.ButtonPosition.RightSide)
+            if btn and isinstance(btn, QPushButton) and btn.objectName() == "tabCloseBtn":
+                btn.setVisible(i == current)
 
     def _find_tab_index(self, key: str) -> int:
         for i in range(self.tab_widget.count()):
@@ -951,12 +1033,16 @@ class MainController(QObject):
 
         # ⚙️ 设置（Phase 2B 新增）
         settings_action = QAction("⚙️ 工作台：设置", self)
-        settings_action.triggered.connect(lambda: self.open_workspace("settings"))
+        settings_action.triggered.connect(lambda: self.open_workspace("settings", show_all_tabs=False))
         self.tray_menu.addAction(settings_action)
+
+        scan_tab_action = QAction("🧭 工作台：扫描", self)
+        scan_tab_action.triggered.connect(lambda: self.open_workspace("scan", show_all_tabs=False))
+        self.tray_menu.addAction(scan_tab_action)
 
         # 📋 历史（Phase 3A 新增）
         history_action = QAction("📋 工作台：历史记录", self)
-        history_action.triggered.connect(lambda: self.open_workspace("history"))
+        history_action.triggered.connect(lambda: self.open_workspace("history", show_all_tabs=False))
         self.tray_menu.addAction(history_action)
 
         self.tray_menu.addSeparator()
@@ -1015,7 +1101,7 @@ class MainController(QObject):
             self.show_all_interfaces()
 
     def show_all_interfaces(self):
-        self.open_workspace("scan")
+        self.open_workspace("scan", show_all_tabs=True)
 
     def _consume_show_all_signal(self):
         if not os.path.exists(SHOW_ALL_SIGNAL_FILE):
@@ -1028,10 +1114,13 @@ class MainController(QObject):
 
     # ────────────── 设置面板（Phase 2B）──────────────
 
-    def open_workspace(self, tab: str = "scan"):
+    def open_workspace(self, tab: str = "scan", show_all_tabs: bool = False):
         if not self.workspace_window:
             self.workspace_window = UnifiedWorkspaceWindow(self)
             self.workspace_window.destroyed.connect(lambda *_args: setattr(self, "workspace_window", None))
+        if show_all_tabs:
+            self.workspace_window.open_all_tabs(tab)
+            return
         self.workspace_window.open_tab(tab)
 
     def open_settings(self):
@@ -1100,7 +1189,8 @@ class MainController(QObject):
         source_label = target_dir if target_dir else "所有默认监控目录"
         
         logging.info(f"启动全面文件扫描: {source_label}")
-        valid_exts = cfg.get_allowed_extensions(self.app_config)
+        # 兼容旧配置：即使用户历史 allowed_extensions 未更新，也支持扫描常见可执行文件。
+        valid_exts = cfg.get_allowed_extensions(self.app_config) | SCAN_EXECUTABLE_EXTENSIONS
         exclude = set(cfg.get_exclude_patterns(self.app_config))
 
         found_files = []
@@ -1220,8 +1310,7 @@ class MainController(QObject):
         for fp in files:
             if not fp or not os.path.exists(fp):
                 continue
-            rec_path, _, _ = self.executor.get_recommendation_with_confidence(fp)
-            target = rec_path if rec_path else os.path.join(self.target_dir, "其他归档")
+            target, _ = self.executor.get_extension_target_dir(fp)
             bucket.setdefault(target, []).append(fp)
 
         moved_total = 0
@@ -1231,9 +1320,9 @@ class MainController(QObject):
 
         if moved_total > 0:
             self.show_success_toast()
-            self.tray_icon.showMessage("自动分发完成", f"已按推荐分发 {moved_total} 个文件到不同目录")
+            self.tray_icon.showMessage("扩展名归类完成", f"已按扩展名归类 {moved_total} 个文件")
         else:
-            self.tray_icon.showMessage("处理失败", "未成功自动分发，文件可能已不存在或被占用")
+            self.tray_icon.showMessage("处理失败", "未成功按扩展名归类，文件可能已不存在或被占用")
 
     def on_llm_request_from_toast(self, file_path: str):
         toast = self.active_toast
@@ -1481,12 +1570,6 @@ if __name__ == "__main__":
                 f.write("show_all")
         except Exception as e:
             logging.error(f"写入显示窗口信号失败: {e}")
-        if sys.platform == "win32":
-            try:
-                import ctypes
-                ctypes.windll.user32.MessageBoxW(0, "Autosorter 已在运行，已请求显示所有界面。", "Autosorter", 0x40)
-            except Exception:
-                pass
         sys.exit(0)
 
     app = QApplication(sys.argv)

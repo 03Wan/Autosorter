@@ -1,30 +1,44 @@
-# Autosorter
+# Autosorter v1.3.0
 
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Python](https://img.shields.io/badge/python-3.8%2B-green.svg)
-![PyQt6](https://img.shields.io/badge/UI-PyQt6-orange.svg)
+![UI](https://img.shields.io/badge/UI-PyQt6-orange.svg)
 
-Autosorter 是一个基于 PyQt6 的桌面文件整理助手。
+Autosorter 是一个基于 PyQt6 的桌面文件整理助手，支持实时监听、扫描整理、历史回滚和主题切换。
 
-它会在后台监听常用目录（如下载、桌面等），当发现新文件时给出建议归档路径；推荐优先使用本地习惯数据，必要时可通过 OpenAI 兼容接口异步调用 LLM 做补充判断。
+## v1.3.0 更新清单
 
-## 功能概览
+-工作台标签栏 UI 与布局优化。
+- 工作台入口行为拆分：
+	- 右键“打开工作台”默认打开扫描、历史、设置三个标签。
+	- 右键“工作台：扫描 / 历史记录 / 设置”仅打开对应单标签。
+- 全部界面的最小化、最大化、关闭按钮补齐提示标签。
+- 单独弹出的设置、扫描、历史窗口补齐最大化按钮能力。
+- 扫描支持可执行文件类型：exe、msi、bat、cmd、com、scr、ps1、vbs、jar。
+- 双击快捷方式触发二次启动时，不再弹“已在运行”提示框，仅唤起已运行实例。
+- 扫描批量自动分发改为“按扩展名自动归类”。
+- 扫描结果分组改为按扩展名大类展示（含“无后缀”）。
+- 大类内文件排序增强：
+	- 英文按首字母排序。
+	- 中文按拼音首字母排序（无第三方依赖）。
+- 扫描页新增“大类筛选”下拉框，并与文件名搜索联动过滤。
+- 删除到回收站后的历史撤销流程修复：删除记录可进入撤销流程，回收站恢复逻辑增强。
 
-- 实时目录监听，带缓冲合并，减少短时间连续弹窗。
-- 文件事件去重池，避免重复处理同一路径。
-- 支持按文件扩展名自动推荐归档目录（如 Word -> 文档、XLSX -> 表格）。
-- 归档移动时自动处理重名冲突。
-- 删除进入系统回收站，支持按原路径撤销恢复。
-- 历史记录面板，可追溯移动、删除、撤销等操作。
-- 首次启动引导（Onboarding），自动生成运行配置。
-- 设置面板支持管理监听目录、缓冲时间、LLM Provider、API Key、模型等。
+## 核心功能
+
+- 实时监听目录变化，支持缓冲合并，减少高频弹窗。
+- 本地规则优先的文件整理建议，必要时可接入 LLM 补充判断。
+- 扫描页支持批量勾选、按扩展名大类筛选、关键词检索。
+- 一键删除至回收站，并支持撤销恢复。
+- 历史记录可追溯移动、删除、撤销等操作。
+- 引导页初始化配置，支持托盘常驻与工作台多标签操作。
 
 ## 环境要求
 
 - Python 3.8+
-- Windows / Linux / macOS（当前默认体验更偏向 Windows）
+- Windows / Linux / macOS（当前主要优化 Windows 体验）
 
-## 安装与运行
+## 快速开始
 
 1. 克隆项目并进入目录
 
@@ -33,11 +47,13 @@ git clone <your-repo-url>
 cd Autosorter
 ```
 
-2. 创建并激活虚拟环境
+2. 创建虚拟环境
 
 ```bash
 python -m venv .venv
 ```
+
+3. 激活虚拟环境
 
 Windows PowerShell:
 
@@ -57,70 +73,35 @@ Linux/macOS:
 source .venv/bin/activate
 ```
 
-3. 安装依赖
+4. 安装依赖
 
 ```bash
 pip install -r requirements.txt
 ```
 
-4. 启动
+5. 运行应用
 
 ```bash
 python main.py
 ```
 
-## 开发调试（免重复打包）
+## 配置说明
 
-开发阶段无需每次修改后重新打包 exe。项目已提供自动重启脚本：
+项目包含两类主要配置：
 
-Windows：
+- config.ini：监听目录、后缀白名单、UI 主题、行为参数。
+- config.json：LLM provider、API key、base URL、模型、启动偏好。
 
-```bat
-dev_run.bat
-```
+常用配置项：
 
-该脚本会：
+- [monitor].watch_dirs：监听目录（逗号分隔）
+- [monitor].allowed_extensions：允许处理后缀
+- [monitor].exclude_patterns：排除规则
+- [archive].target_dir：归档目标目录
+- [ui].theme：light / dark
+- [behavior].buffer_interval_ms：缓冲时间（毫秒）
 
-- 使用 `.venv` 环境运行 `main.py`。
-- 监听源码与配置变更（`.py/.qss/.json/.ini`）。
-- 检测到改动后自动重启应用，便于快速查看更新效果。
-
-## 首次启动与配置文件
-
-首次运行会触发引导并生成运行配置。项目中有两套配置文件：
-
-- `config.ini`：本地行为配置（监听目录、主题、缓冲时间、后缀白名单等）。
-- `config.json`：运行时配置（LLM provider、api_key、model、base_url、启动选项等）。
-
-另外：
-
-- `config/llm_providers.json`：内置 Provider 列表。
-
-## 关键配置项说明
-
-`config.ini` 主要字段：
-
-- `[monitor].watch_dirs`：监听目录列表（逗号分隔）。
-- `[monitor].exclude_patterns`：排除规则（逗号分隔）。
-- `[monitor].allowed_extensions`：允许处理的后缀集合。
-- `[archive].target_dir`：归档目标根目录。
-- `[ui].theme`：主题（`light`/`dark`）。
-- `[behavior].buffer_interval_ms`：弹窗缓冲时间（毫秒）。
-
-`config.json` 的 LLM 配置示例：
-
-```json
-{
-  "llm": {
-    "provider": "openai",
-    "api_key": "YOUR_API_KEY",
-    "base_url": "https://api.openai.com/v1",
-    "model": "gpt-4o-mini"
-  }
-}
-```
-
-## 打包
+## 打包为可执行文件
 
 ### Windows 一键打包
 
@@ -128,12 +109,7 @@ dev_run.bat
 build_win.bat
 ```
 
-该脚本会：
-
-- 安装/校验打包依赖。
-- 清理旧的 `dist`/`build`/`Autosorter.spec`。
-- 校验并生成 `app.ico`（通过 `icon_gen.py`）。
-- 用 PyInstaller 生成单文件 `Autosorter.exe`。
+该脚本会安装依赖、清理旧产物并生成单文件 Autosorter.exe。
 
 ### 跨平台打包脚本
 
@@ -148,58 +124,57 @@ python build.py --skip-install
 python build.py --dry-run
 ```
 
+打包完成后，Windows 下会在项目根目录得到 Autosorter.exe。
+
 ## 测试
 
-当前 `tests/` 下的测试文件以占位用例为主，尚未形成完整自动化回归覆盖。
-
-如果你正在补充测试，推荐先安装 `pytest` 并运行：
-
 ```bash
-pip install pytest
 pytest -q
 ```
+
+当前测试仍在持续补充中，建议对关键流程（扫描、移动、删除、撤销、主题切换）进行手动回归。
 
 ## 项目结构（简要）
 
 ```text
 Autosorter/
-├── main.py                    # 托盘应用入口
-├── watcher.py                 # 文件监听、过滤、去重、缓冲
-├── executor.py                # 移动/删除/撤销执行
-├── database.py                # SQLite 习惯与历史数据
-├── onboarding.py              # 首次启动引导
-├── settings_dialog.py         # 设置窗口
-├── history_dialog.py          # 历史窗口
+├── main.py
+├── ui.py
+├── watcher.py
+├── executor.py
+├── database.py
+├── settings_dialog.py
+├── history_dialog.py
+├── onboarding.py
 ├── app/
-│   ├── llm/                   # LLM 路由与适配层
-│   ├── domain/                # 领域模型与服务
-│   ├── infra/                 # 基础设施（数据库/持久化/系统）
-│   ├── ui/                    # 新 UI 组件与窗口
-│   └── workflows/             # 业务流程编排
+│   ├── core/
+│   ├── domain/
+│   ├── infra/
+│   ├── llm/
+│   ├── ui/
+│   └── workflows/
 ├── config/
-│   ├── default.ini
-│   ├── user.ini
-│   └── llm_providers.json
+├── data/
 └── tests/
 ```
 
 ## 常见问题
 
-1. 启动后没有弹窗
+1. 启动后无整理提示
 
-- 检查 `config.ini` 的 `watch_dirs` 是否有效。
-- 检查文件后缀是否在 `allowed_extensions` 白名单中。
-- 检查是否命中排除规则（如 `.tmp`、`node_modules` 等）。
+- 检查 config.ini 中 watch_dirs 是否有效。
+- 检查 allowed_extensions 是否包含目标文件后缀。
+- 检查 exclude_patterns 是否误排除目标目录。
 
-2. LLM 推荐未生效
+2. LLM 推荐未触发
 
-- 检查 `config.json` 中 `api_key`、`base_url`、`model` 是否正确。
-- 网络异常时会自动降级到本地推荐/兜底路径。
+- 检查 config.json 的 provider、api_key、base_url、model。
+- 网络异常时会自动回退到本地推荐策略。
 
-3. 打包后图标丢失
+3. 打包后图标异常
 
-- 确认根目录存在合法的 `app.ico`。
-- 优先使用 `build.py` 或 `build_win.bat` 进行标准打包流程。
+- 确认根目录存在有效 app.ico。
+- 优先使用 build.py 或 build_win.bat 进行标准构建。
 
 ## License
 

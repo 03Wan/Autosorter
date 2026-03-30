@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QLabel,
     QLineEdit,
+    QComboBox,
     QFileDialog,
     QListWidget,
     QListWidgetItem,
@@ -438,7 +439,7 @@ def _build_glass_qss(theme: dict) -> str:
         QListWidget::item:selected {{
             background: {theme['list_select']};
         }}
-        QLineEdit {{
+        QLineEdit, QComboBox {{
             background: {theme['list_bg']};
             border: 1px solid {theme['border_color']};
             border-radius: 10px;
@@ -446,6 +447,11 @@ def _build_glass_qss(theme: dict) -> str:
             padding: 6px 10px;
             font-size: 13px;
             selection-background-color: {theme['list_select']};
+        }}
+        QComboBox::drop-down {{
+            border: none;
+            width: 22px;
+            background: transparent;
         }}
     """
 
@@ -488,18 +494,25 @@ class ScanResultDialog(FramelessGlassWindow):
             top_actions = QHBoxLayout()
             self.lbl_source = QLabel(f"扫描源：{self.source_info}")
             self.lbl_source.setStyleSheet(f"font-size: {FONT_SUBTITLE}px; color: {theme['muted_text']};")
+            self.combo_group_filter = QComboBox()
+            self.combo_group_filter.addItem("全部大类", "all")
+            self.combo_group_filter.currentIndexChanged.connect(self.on_group_filter_changed)
+            self._apply_group_filter_popup_theme(theme)
             self.search_input = QLineEdit()
             self.search_input.setPlaceholderText("搜索文件名或路径（实时筛选）")
             self.search_input.setClearButtonEnabled(True)
             self.search_input.textChanged.connect(self.on_search_text_changed)
             self.btn_check_all = QPushButton("全选")
             self.btn_uncheck_all = QPushButton("全不选")
+            self.combo_group_filter.setFixedHeight(36)
+            self.combo_group_filter.setMinimumWidth(130)
             self.search_input.setFixedHeight(36)
             self.btn_check_all.setFixedHeight(36)
             self.btn_uncheck_all.setFixedHeight(36)
             self.btn_check_all.clicked.connect(lambda: self.set_all_checked(True))
             self.btn_uncheck_all.clicked.connect(lambda: self.set_all_checked(False))
             top_actions.addWidget(self.lbl_source)
+            top_actions.addWidget(self.combo_group_filter)
             top_actions.addWidget(self.search_input, 1)
             top_actions.addWidget(self.btn_check_all)
             top_actions.addWidget(self.btn_uncheck_all)
@@ -515,7 +528,7 @@ class ScanResultDialog(FramelessGlassWindow):
 
             btn_row = QHBoxLayout()
             self.btn_process = QPushButton("处理已勾选文件")
-            self.btn_process_by_rec = QPushButton("按推荐自动分发")
+            self.btn_process_by_rec = QPushButton("按扩展名自动归类")
             self.btn_delete_selected = QPushButton("一键删除已选")
             self.btn_cancel = QPushButton("关闭")
             self.btn_process.setFixedHeight(BUTTON_HEIGHT)
@@ -533,6 +546,7 @@ class ScanResultDialog(FramelessGlassWindow):
             self.content_layout.addLayout(btn_row)
 
             self._center_on_screen()
+            self._refresh_group_filter_options()
         except Exception as exc:
             logging.exception(f"初始化扫描窗口失败: {exc}")
 
@@ -569,6 +583,7 @@ class ScanResultDialog(FramelessGlassWindow):
         try:
             theme = get_current_theme()
             self.setStyleSheet(_build_glass_qss(theme))
+            self._apply_group_filter_popup_theme(theme)
             if hasattr(self, "glass_card") and self.glass_card:
                 self.glass_card.setStyleSheet(
                     f"""
@@ -581,6 +596,26 @@ class ScanResultDialog(FramelessGlassWindow):
                 )
         except Exception as exc:
             logging.exception(f"扫描窗口样式初始化失败: {exc}")
+
+    def _apply_group_filter_popup_theme(self, theme: dict):
+        """确保“大类筛选”下拉弹层在浅/深色切换时同步更新。"""
+        try:
+            if not hasattr(self, "combo_group_filter") or not self.combo_group_filter:
+                return
+            self.combo_group_filter.view().setStyleSheet(
+                f"""
+                QAbstractItemView {{
+                    background: {theme['list_bg']};
+                    color: {theme['text_color']};
+                    border: 1px solid {theme['border_color']};
+                    selection-background-color: {theme['list_select']};
+                    selection-color: {theme['text_color']};
+                    outline: none;
+                }}
+                """
+            )
+        except Exception as exc:
+            logging.exception(f"更新大类筛选弹层样式失败: {exc}")
 
     def _center_on_screen(self):
         try:
@@ -597,23 +632,12 @@ class ScanResultDialog(FramelessGlassWindow):
             groups: dict[str, list[str]] = {}
             for path in self._get_filtered_files():
                 _, ext = os.path.splitext(path)
-                ext = ext.lower()
-                if ext in {".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".bmp"}:
-                    grp = "图像与相片"
-                elif ext in {".doc", ".docx", ".wps"}:
-                    grp = "文档"
-                elif ext in {".xls", ".xlsx", ".et", ".csv"}:
-                    grp = "表格"
-                elif ext in {".ppt", ".pptx", ".dps"}:
-                    grp = "演示"
-                elif ext in {".pdf"}:
-                    grp = "PDF"
-                else:
-                    grp = "其他"
+                grp = ext[1:].upper() if ext else "无后缀"
                 groups.setdefault(grp, []).append(path)
 
             theme = get_current_theme()
-            for grp, files in sorted(groups.items()):
+            for grp, files in sorted(groups.items(), key=lambda kv: (kv[0] == "无后缀", kv[0])):
+                files_sorted = sorted(files, key=self._file_initial_sort_key)
                 header = QListWidgetItem(f"{grp}（{len(files)}）")
                 header.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
                 header.setCheckState(Qt.CheckState.Checked)
@@ -623,7 +647,7 @@ class ScanResultDialog(FramelessGlassWindow):
                 header.setBackground(QColor(theme["list_select"]))
                 self.list_widget.addItem(header)
 
-                for fp in files:
+                for fp in files_sorted:
                     it = QListWidgetItem(f"    {os.path.basename(fp)}")
                     it.setData(Qt.ItemDataRole.UserRole, fp)
                     it.setFlags(
@@ -638,13 +662,86 @@ class ScanResultDialog(FramelessGlassWindow):
         except Exception as exc:
             logging.exception(f"填充扫描列表失败: {exc}")
 
+    def _name_initial(self, file_name: str) -> str:
+        name = (file_name or "").strip()
+        if not name:
+            return "#"
+        first = name[0]
+        if first.isdigit():
+            return first
+        upper = first.upper()
+        if "A" <= upper <= "Z":
+            return upper
+        if "\u4e00" <= first <= "\u9fff":
+            return self._chinese_pinyin_initial(first)
+        return "#"
+
+    def _chinese_pinyin_initial(self, ch: str) -> str:
+        """使用 GBK 区位近似映射中文拼音首字母，避免新增运行时依赖。"""
+        try:
+            gbk = ch.encode("gbk")
+            if len(gbk) < 2:
+                return "#"
+            code = gbk[0] * 256 + gbk[1] - 65536
+        except Exception:
+            return "#"
+
+        boundaries = [
+            (-20319, "A"), (-20284, "B"), (-19776, "C"), (-19219, "D"),
+            (-18711, "E"), (-18527, "F"), (-18240, "G"), (-17923, "H"),
+            (-17418, "J"), (-16475, "K"), (-16213, "L"), (-15641, "M"),
+            (-15166, "N"), (-14923, "O"), (-14915, "P"), (-14631, "Q"),
+            (-14150, "R"), (-14091, "S"), (-13319, "T"), (-12839, "W"),
+            (-12557, "X"), (-11848, "Y"), (-11056, "Z"),
+        ]
+        result = "#"
+        for threshold, initial in boundaries:
+            if code >= threshold:
+                result = initial
+            else:
+                break
+        return result
+
+    def _file_initial_sort_key(self, file_path: str) -> tuple:
+        name = os.path.basename(file_path or "")
+        initial = self._name_initial(name)
+        return (initial == "#", initial, name.casefold())
+
+    def _group_name_for_path(self, file_path: str) -> str:
+        _, ext = os.path.splitext(file_path or "")
+        return ext[1:].upper() if ext else "无后缀"
+
+    def _refresh_group_filter_options(self):
+        if not hasattr(self, "combo_group_filter"):
+            return
+        current = self.combo_group_filter.currentData() or "all"
+        groups = sorted({self._group_name_for_path(p) for p in self.found_files})
+        self.combo_group_filter.blockSignals(True)
+        self.combo_group_filter.clear()
+        self.combo_group_filter.addItem("全部大类", "all")
+        for grp in groups:
+            self.combo_group_filter.addItem(grp, grp)
+        idx = self.combo_group_filter.findData(current)
+        self.combo_group_filter.setCurrentIndex(idx if idx >= 0 else 0)
+        self.combo_group_filter.blockSignals(False)
+
     def _get_filtered_files(self) -> list[str]:
+        selected_group = (
+            (self.combo_group_filter.currentData() if hasattr(self, "combo_group_filter") else "all")
+            or "all"
+        )
         keyword = self.search_input.text().strip().lower() if hasattr(self, "search_input") else ""
+        filtered = list(self.found_files)
+        if selected_group != "all":
+            filtered = [p for p in filtered if self._group_name_for_path(p) == selected_group]
         if not keyword:
-            return list(self.found_files)
-        return [p for p in self.found_files if keyword in os.path.basename(p).lower() or keyword in p.lower()]
+            return filtered
+        return [p for p in filtered if keyword in os.path.basename(p).lower() or keyword in p.lower()]
 
     def on_search_text_changed(self, _text: str):
+        self.populate_grouped_list()
+
+    def on_group_filter_changed(self, _index: int):
         self.populate_grouped_list()
 
     def on_item_changed(self, item):
@@ -794,6 +891,8 @@ class ScanResultDialog(FramelessGlassWindow):
                 self.found_files.remove(file_path)
             self._checked_state.pop(file_path, None)
             self.lbl_title.setText(f"发现 {len(self.found_files)} 个可整理文件")
+            self._refresh_group_filter_options()
+            self.populate_grouped_list()
         except Exception as exc:
             QMessageBox.warning(self, "删除失败", str(exc))
 
@@ -838,7 +937,7 @@ class ScanResultDialog(FramelessGlassWindow):
             self.sig_process_by_recommendation.emit(selected_files)
             self.close()
         except Exception as exc:
-            logging.exception(f"按推荐自动分发失败: {exc}")
+            logging.exception(f"按扩展名自动归类失败: {exc}")
 
     def on_delete_selected(self):
         """一键把当前勾选文件移入回收站。"""
@@ -876,6 +975,7 @@ class ScanResultDialog(FramelessGlassWindow):
                 for p in selected_paths:
                     self._checked_state.pop(p, None)
                 self.lbl_title.setText(f"发现 {len(self.found_files)} 个可整理文件")
+                self._refresh_group_filter_options()
                 self.populate_grouped_list()
                 QMessageBox.information(self, "完成", f"已删除 {deleted} 个文件（可撤销）")
             else:

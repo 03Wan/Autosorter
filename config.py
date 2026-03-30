@@ -38,7 +38,7 @@ DEFAULT_CONFIG = {
     "monitor": {
         "watch_dirs": "",           # 首次运行时由向导或 OS 路径填充
         "exclude_patterns": ".git,node_modules,.tmp,~$,Thumbs.db",
-        "allowed_extensions": ".doc,.docx,.xls,.xlsx,.ppt,.pptx,.pdf,.wps,.et,.dps,.csv,.txt,.md,.rtf,.jpg,.jpeg,.png,.gif,.bmp,.webp,.svg,.heic,.mp4,.mkv,.avi,.mov,.wmv,.flv,.webm,.m4v,.mp3,.wav,.flac,.aac,.m4a,.ogg,.zip,.rar,.7z,.tar,.gz,.py,.js,.ts,.json,.yaml,.yml,.xml"
+        "allowed_extensions": ".doc,.docx,.xls,.xlsx,.ppt,.pptx,.pdf,.wps,.et,.dps,.csv,.txt,.md,.rtf,.jpg,.jpeg,.png,.gif,.bmp,.webp,.svg,.heic,.mp4,.mkv,.avi,.mov,.wmv,.flv,.webm,.m4v,.mp3,.wav,.flac,.aac,.m4a,.ogg,.zip,.rar,.7z,.tar,.gz,.py,.js,.ts,.json,.yaml,.yml,.xml,.exe,.msi,.bat,.cmd,.com,.scr,.ps1,.vbs,.jar"
     },
     "archive": {
         "target_dir": ""            # 首次运行时填充
