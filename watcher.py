@@ -5,7 +5,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass
-from typing import Callable
+from typing import Callable, Iterable, Optional
 
 from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
@@ -32,8 +32,8 @@ TEMP_PREFIXES = (
     ".~",
 )
 
-# 白名单：仅关注对用户有意义的实体文件
-VALID_EXTENSIONS = {
+# 默认白名单：仅作为兜底，实际应优先使用配置传入的 allowed_extensions
+DEFAULT_VALID_EXTENSIONS = {
     ".doc",
     ".docx",
     ".pdf",
@@ -59,6 +59,21 @@ VALID_EXTENSIONS = {
     ".md",
     ".xmind",
 }
+
+
+def _normalize_extensions(extensions: Optional[Iterable[str]]) -> set[str]:
+    """统一后缀格式：去空白、转小写、补前导点。"""
+    if not extensions:
+        return set()
+    normalized: set[str] = set()
+    for ext in extensions:
+        x = (ext or "").strip().lower()
+        if not x:
+            continue
+        if not x.startswith("."):
+            x = "." + x
+        normalized.add(x)
+    return normalized
 
 
 def _normalize_path(path: str) -> str:
@@ -146,7 +161,11 @@ def mark_paths_as_processed(paths: list[str]) -> None:
         logging.exception(f"批量登记已处理路径失败: err={exc}")
 
 
-def is_valid_file_event(file_path: str) -> bool:
+def is_valid_file_event(
+    file_path: str,
+    allowed_extensions: Optional[set[str]] = None,
+    exclude_patterns: Optional[set[str]] = None,
+) -> bool:
     """
     文件事件过滤器：
     1. 屏蔽目录、隐藏临时文件、系统缓存路径。
@@ -177,10 +196,18 @@ def is_valid_file_event(file_path: str) -> bool:
         ):
             return False
 
+        if exclude_patterns:
+            for pat in exclude_patterns:
+                p = (pat or "").strip().lower()
+                if p and (p in lower_name or p in path_lower):
+                    return False
+
         _, ext = os.path.splitext(lower_name)
         if ext in TEMP_SUFFIXES:
             return False
-        if ext not in VALID_EXTENSIONS:
+
+        effective_allowed = allowed_extensions if allowed_extensions is not None else DEFAULT_VALID_EXTENSIONS
+        if ext not in effective_allowed:
             return False
 
         return True
@@ -311,12 +338,23 @@ class ReadyBufferQueue:
 class DownloadEventHandler(FileSystemEventHandler):
     """watchdog 事件处理器，负责过滤、轮询、去重、入缓冲队列。"""
 
-    def __init__(self, ready_callback: Callable[[str], None]):
+    def __init__(
+        self,
+        ready_callback: Callable[[str], None],
+        allowed_extensions: Optional[Iterable[str]] = None,
+        exclude_patterns: Optional[Iterable[str]] = None,
+    ):
         super().__init__()
         self.ready_callback = ready_callback
         self.buffer_queue = ReadyBufferQueue(ready_callback, merge_seconds=3)
         self._inflight_lock = threading.Lock()
         self._inflight_paths: set[str] = set()
+        self.allowed_extensions = _normalize_extensions(allowed_extensions)
+        if not self.allowed_extensions:
+            self.allowed_extensions = set(DEFAULT_VALID_EXTENSIONS)
+        self.exclude_patterns = {p.strip().lower() for p in (exclude_patterns or []) if p and p.strip()}
+        self._last_modified_ts: dict[str, float] = {}
+        self._modified_cooldown_seconds = 1.0
 
     def stop(self) -> None:
         try:
@@ -329,7 +367,11 @@ class DownloadEventHandler(FileSystemEventHandler):
         try:
             if not file_path:
                 return
-            if not is_valid_file_event(file_path):
+            if not is_valid_file_event(
+                file_path,
+                allowed_extensions=self.allowed_extensions,
+                exclude_patterns=self.exclude_patterns,
+            ):
                 return
 
             # 关键防重：若命中已处理池，直接忽略。
@@ -394,15 +436,40 @@ class DownloadEventHandler(FileSystemEventHandler):
         except Exception as exc:
             logging.exception(f"on_moved 处理异常: err={exc}")
 
+    def on_modified(self, event):
+        """兜底处理仅触发 modified 的文件写入场景（例如某些下载器/同步盘）。"""
+        try:
+            if event.is_directory:
+                return
+            file_path = event.src_path
+            norm = _normalize_path(file_path)
+            now = time.time()
+            last = self._last_modified_ts.get(norm, 0.0)
+            if now - last < self._modified_cooldown_seconds:
+                return
+            self._last_modified_ts[norm] = now
+            self._submit_candidate(file_path)
+        except Exception as exc:
+            logging.exception(f"on_modified 处理异常: err={exc}")
 
-def start_watcher(watch_dirs: list[str], ready_callback: Callable[[str], None]):
+
+def start_watcher(
+    watch_dirs: list[str],
+    ready_callback: Callable[[str], None],
+    allowed_extensions: Optional[Iterable[str]] = None,
+    exclude_patterns: Optional[Iterable[str]] = None,
+):
     """
     启动监听器。
 
     保持与现有调用兼容：返回 Observer 对象。
     额外将处理器挂在 observer._autosorter_handler，供 stop_watcher 清理后台线程。
     """
-    event_handler = DownloadEventHandler(ready_callback)
+    event_handler = DownloadEventHandler(
+        ready_callback,
+        allowed_extensions=allowed_extensions,
+        exclude_patterns=exclude_patterns,
+    )
     observer = Observer()
 
     for watch_dir in watch_dirs:

@@ -7,21 +7,15 @@ from PyQt6.QtWidgets import (
     QComboBox, QFileDialog, QListWidget, QListWidgetItem
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QPoint
-from PyQt6.QtGui import QFont, QGuiApplication, QIcon
+from PyQt6.QtGui import QGuiApplication, QIcon
 
-from ui import get_current_theme, get_app_icon_path, FONT_TITLE, FONT_SUBTITLE, BUTTON_HEIGHT
-from ui import animate_minimize
+from ui import get_current_theme, get_app_icon_path, FONT_TITLE, BUTTON_HEIGHT
 
 
 def _runtime_base_dir() -> str:
     if getattr(sys, "frozen", False):
-        if sys.platform == "win32":
-            base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-            path = os.path.join(base, "Autosorter")
-        else:
-            path = os.path.join(os.path.expanduser("~"), ".autosorter")
-        os.makedirs(path, exist_ok=True)
-        return path
+        # 打包后统一将运行配置放在 exe 同目录。
+        return os.path.dirname(os.path.abspath(sys.executable))
     return os.path.dirname(os.path.abspath(__file__))
 
 
@@ -274,6 +268,27 @@ def _make_wizard_stylesheet(theme: dict) -> str:
             background: transparent;
             border: none;
         }}
+        QLabel#stepTitle {{
+            font-size: 32px;
+            font-weight: 900;
+            color: {theme['accent']};
+            padding-bottom: 6px;
+        }}
+        QLabel#stepBody {{
+            font-size: 18px;
+            color: {theme['btn_cancel_txt']};
+            line-height: 1.55;
+        }}
+        QLabel#cardBody {{
+            font-size: 17px;
+            color: {theme['text_color']};
+            line-height: 1.55;
+        }}
+        QFrame#guideCard {{
+            border: 1px solid rgba(127, 127, 127, 0.24);
+            border-radius: 12px;
+            background: rgba(255, 255, 255, 0.03);
+        }}
         QPushButton {{
             background-color: {theme['btn_bg']};
             color: {theme['btn_text']};
@@ -281,7 +296,7 @@ def _make_wizard_stylesheet(theme: dict) -> str:
             padding: 12px 28px;
             border-radius: 8px;
             font-weight: 900;
-            font-size: {FONT_SUBTITLE}px;
+            font-size: 16px;
             min-height: {BUTTON_HEIGHT}px;
         }}
         QPushButton:hover {{ background-color: {theme['list_select']}; }}
@@ -301,12 +316,13 @@ def _make_wizard_stylesheet(theme: dict) -> str:
             padding: 8px 18px;
         }}
         QCheckBox {{
-            font-size: {FONT_SUBTITLE}px;
+            font-size: 16px;
             spacing: 10px;
             background: transparent;
             border: none;
             color: {theme['text_color']};
-            padding: 6px 0px;
+            padding: 8px 0px;
+            min-height: 40px;
         }}
         QCheckBox::indicator {{
             width: 18px; height: 18px;
@@ -317,6 +333,15 @@ def _make_wizard_stylesheet(theme: dict) -> str:
         QCheckBox::indicator:checked {{
             background: #89B4FA;
             border: 2px solid #89B4FA;
+        }}
+        QLineEdit, QComboBox {{
+            background-color: {theme['list_bg']};
+            border: 1px solid {theme['border_color']};
+            border-radius: 8px;
+            padding: 8px 10px;
+            color: {theme['text_color']};
+            font-size: 16px;
+            min-height: 42px;
         }}
         QFrame#divider {{
             background-color: {theme['border_color']};
@@ -359,14 +384,15 @@ def _make_wizard_stylesheet(theme: dict) -> str:
 
 
 class OnboardingWizard(QDialog):
-    """首次启动引导向导 — 三页式弹窗"""
+    """首次启动引导向导 — 四步式弹窗"""
 
     sig_finished = pyqtSignal(list, str, bool)
     # 信号携带 (watch_dirs: list[str], target_dir: str, enable_startup: bool)
 
-    def __init__(self, default_dirs: dict, parent=None):
+    def __init__(self, default_dirs: dict, default_install_dir: str = "", parent=None):
         super().__init__(parent)
         self.default_dirs = default_dirs   # {"Desktop": path, "Downloads": path, "Documents": path}
+        self.default_install_dir = default_install_dir.strip()
         self.selected_dirs = []
         self.target_dir = os.path.join(default_dirs.get("Documents", ""), "Autosorter_Archive")
         self.providers = load_llm_providers() or default_llm_providers()
@@ -385,8 +411,8 @@ class OnboardingWizard(QDialog):
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.Window
         )
-        self.resize(680, 520)
-        self.setMinimumSize(620, 460)
+        self.resize(980, 740)
+        self.setMinimumSize(900, 680)
         self._center()
 
         theme = get_current_theme()
@@ -424,7 +450,7 @@ class OnboardingWizard(QDialog):
         self.btn_min.setFixedSize(40, 34)
         self.btn_max.setFixedSize(40, 34)
         self.btn_close.setFixedSize(40, 34)
-        self.btn_min.clicked.connect(lambda: animate_minimize(self))
+        self.btn_min.clicked.connect(self.showMinimized)
         self.btn_max.clicked.connect(self._toggle_max_restore)
         self.btn_close.clicked.connect(self.close)
         h_layout.addWidget(self.btn_min)
@@ -437,6 +463,7 @@ class OnboardingWizard(QDialog):
         self.stack.addWidget(self._build_page1())
         self.stack.addWidget(self._build_page2())
         self.stack.addWidget(self._build_page3())
+        self.stack.addWidget(self._build_page4())
         root_layout.addWidget(self.stack, stretch=1)
 
         # 底部导航栏
@@ -447,7 +474,7 @@ class OnboardingWizard(QDialog):
         nav_layout.setContentsMargins(25, 15, 25, 15)
 
         # 步骤指示器
-        self.lbl_step = QLabel("第 1 步，共 3 步")
+        self.lbl_step = QLabel("第 1 步，共 4 步")
         self.lbl_step.setStyleSheet(f"font-size: 12px; color: {theme['btn_cancel_txt']}; border: none; background: transparent;")
         nav_layout.addWidget(self.lbl_step)
         nav_layout.addStretch()
@@ -467,47 +494,85 @@ class OnboardingWizard(QDialog):
 
         root_layout.addWidget(nav_bar)
         outer.addWidget(root_card)
+        self._update_nav_state()
 
     def _section_title(self, text: str) -> QLabel:
         lbl = QLabel(text)
-        theme = get_current_theme()
-        lbl.setStyleSheet(f"font-size: {FONT_TITLE}px; font-weight: 900; color: {theme['accent']}; background: transparent; border: none; padding-bottom: 4px;")
+        lbl.setObjectName("stepTitle")
         return lbl
 
     def _body_label(self, text: str) -> QLabel:
         lbl = QLabel(text)
-        theme = get_current_theme()
         lbl.setWordWrap(True)
-        lbl.setStyleSheet(f"font-size: {FONT_SUBTITLE}px; color: {theme['btn_cancel_txt']}; background: transparent; border: none; line-height: 1.6;")
+        lbl.setObjectName("stepBody")
         return lbl
 
     def _build_page1(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(35, 30, 35, 10)
+        layout.setContentsMargins(44, 30, 44, 22)
         layout.setSpacing(14)
 
-        layout.addWidget(self._section_title("您好！我是您的文件归类助手"))
+        layout.addWidget(self._section_title("第 1 步：功能导览"))
         layout.addWidget(self._body_label(
-            "Autosorter 会在您的电脑后台静默守候，"
-            "一旦检测到桌面、下载等目录出现新文件，就会弹出一张小卡片询问您是否归类。\n\n"
-            "• 不抢夺焦点，不强迫操作\n"
-            "• 智能记忆您的归类习惯\n"
-            "• 支持批量扫描散落的 Office、PDF 与图片文件\n"
-            "• 可随时从右下角托盘图标访问所有功能"
+            "Autosorter 会持续监听你选择的目录，识别新文件并自动归档，"
+            "并保留可回滚历史，让整理过程更省心。"
         ))
-        layout.addStretch()
+
+        quick_card = QFrame()
+        quick_card.setObjectName("guideCard")
+        quick_layout = QVBoxLayout(quick_card)
+        quick_layout.setContentsMargins(16, 14, 16, 14)
+        quick_layout.setSpacing(10)
+        quick_title = QLabel("核心功能")
+        quick_title.setStyleSheet("font-size: 19px; font-weight: 900;")
+        quick_layout.addWidget(quick_title)
+        for line in (
+            "1) 智能分类：按文件类型与内容自动给出目标位置",
+            "2) 批量整理：一键处理下载、桌面等高频来源目录",
+            "3) 可追溯：所有移动/删除都有记录，支持撤销回退",
+            "4) 实时监听：新文件到达后可选择立即分发或稍后处理",
+        ):
+            row = QLabel(line)
+            row.setWordWrap(True)
+            row.setObjectName("cardBody")
+            quick_layout.addWidget(row)
+        layout.addWidget(quick_card)
+
+        scene_card = QFrame()
+        scene_card.setObjectName("guideCard")
+        scene_layout = QVBoxLayout(scene_card)
+        scene_layout.setContentsMargins(16, 12, 16, 12)
+        scene_layout.setSpacing(8)
+        scene_title = QLabel("适用场景")
+        scene_title.setStyleSheet("font-size: 18px; font-weight: 900;")
+        scene_layout.addWidget(scene_title)
+        for line in (
+            "• 下载目录堆积安装包、压缩包，需要自动归类",
+            "• 桌面临时文件太多，希望定期批量整理",
+            "• 想要保留操作历史，避免误操作后无法恢复",
+        ):
+            row = QLabel(line)
+            row.setWordWrap(True)
+            row.setObjectName("cardBody")
+            scene_layout.addWidget(row)
+        layout.addWidget(scene_card)
+
+        layout.addWidget(self._body_label(
+            "接下来共 4 步：功能导览、LLM 配置、监听目录、安装路径与启动偏好。\n"
+            "完成后立即生效，后续也可在设置页随时修改。"
+        ))
         return page
 
     def _build_page2(self) -> QWidget:
         """第 2 步：LLM 配置。"""
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(35, 30, 35, 10)
-        layout.setSpacing(12)
+        layout.setContentsMargins(44, 34, 44, 20)
+        layout.setSpacing(14)
 
-        layout.addWidget(self._section_title("配置 LLM（可后续修改）"))
-        layout.addWidget(self._body_label("选择提供商并填写 API Key。未填写也可继续，系统将先使用本地推荐。"))
+        layout.addWidget(self._section_title("第 2 步：配置 LLM（可后续修改）"))
+        layout.addWidget(self._body_label("建议先完成提供商选择；API Key 可先留空，稍后在设置中补充。"))
 
         from PyQt6.QtWidgets import QComboBox, QLineEdit
 
@@ -520,54 +585,161 @@ class OnboardingWizard(QDialog):
         self.edit_api_key = QLineEdit()
         self.edit_api_key.setPlaceholderText("请输入 API Key（可先留空，后续在设置里填写）")
 
-        layout.addWidget(QLabel("LLM 提供商"))
+        tip_provider = QLabel("LLM 提供商")
+        tip_provider.setStyleSheet("font-size: 18px; font-weight: 900;")
+        layout.addWidget(tip_provider)
         layout.addWidget(self.combo_provider)
-        layout.addWidget(QLabel("API Key"))
+        tip_key = QLabel("API Key")
+        tip_key.setStyleSheet("font-size: 18px; font-weight: 900;")
+        layout.addWidget(tip_key)
         layout.addWidget(self.edit_api_key)
+
+        security_tip = QLabel("安全提示：建议使用仅用于本应用的独立 Key，避免与其他服务混用。")
+        security_tip.setWordWrap(True)
+        security_tip.setStyleSheet("font-size: 14px; opacity: 0.9;")
+        layout.addWidget(security_tip)
 
         layout.addStretch()
         return page
 
     def _build_page3(self) -> QWidget:
-        """第 3 步：监听目录与启动偏好。"""
+        """第 3 步：监听目录。"""
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(35, 30, 35, 10)
-        layout.setSpacing(12)
+        layout.setContentsMargins(44, 34, 44, 20)
+        layout.setSpacing(16)
 
-        layout.addWidget(self._section_title("选择监听目录并完成初始化"))
+        layout.addWidget(self._section_title("第 3 步：选择监听目录"))
         layout.addWidget(self._body_label(
-            "勾选后将持续监听这些目录中的新文件。\n"
-            "可在设置中随时调整。"
+            "勾选后，这些目录中新出现的文件会被优先纳入扫描。\n"
+            "建议至少保留下载目录，以覆盖日常主要来源。"
         ))
+
+        monitor_card = QFrame()
+        monitor_card.setObjectName("guideCard")
+        monitor_layout = QVBoxLayout(monitor_card)
+        monitor_layout.setContentsMargins(16, 14, 16, 14)
+        monitor_layout.setSpacing(12)
+
+        dirs_title = QLabel("监听目录")
+        dirs_title.setStyleSheet("font-size: 18px; font-weight: 900;")
+        monitor_layout.addWidget(dirs_title)
 
         self.cb_dirs = {}
         for name, path in self.default_dirs.items():
             display = {"Desktop": "桌面", "Downloads": "下载", "Documents": "文档"}.get(name, name)
             cb = QCheckBox(f"{display}  ({path})")
             cb.setChecked(True if name in ("Downloads", "Desktop") else False)
-            layout.addWidget(cb)
+            cb.setMinimumHeight(42)
+            monitor_layout.addWidget(cb)
             self.cb_dirs[path] = cb
 
-        self.cb_startup = QCheckBox("随 Windows 开机自动在后台启动（推荐）")
-        self.cb_startup.setChecked(True)
-        layout.addWidget(self.cb_startup)
-
-        self.cb_shortcut = QCheckBox("在桌面生成快捷入口图标")
-        self.cb_shortcut.setChecked(True)
-        layout.addWidget(self.cb_shortcut)
+        layout.addWidget(monitor_card)
 
         layout.addStretch()
         return page
 
+    def _build_page4(self) -> QWidget:
+        """第 4 步：安装路径与启动偏好。"""
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(44, 34, 44, 20)
+        layout.setSpacing(16)
+
+        layout.addWidget(self._section_title("第 4 步：安装路径与启动偏好"))
+        layout.addWidget(self._body_label(
+            "确认安装目录后，程序会在目标路径放置可执行文件及其运行配置。\n"
+            "你也可以在这里一次性设置启动偏好。"
+        ))
+
+        install_card = QFrame()
+        install_card.setObjectName("guideCard")
+        install_layout = QVBoxLayout(install_card)
+        install_layout.setContentsMargins(16, 14, 16, 14)
+        install_layout.setSpacing(10)
+
+        install_title = QLabel("安装目录")
+        install_title.setStyleSheet("font-size: 18px; font-weight: 900;")
+        install_layout.addWidget(install_title)
+        install_layout.addWidget(self._body_label("建议选择一个固定目录，方便备份与迁移。"))
+
+        install_row = QHBoxLayout()
+        install_row.setSpacing(10)
+        self.edit_install_dir = QLineEdit()
+        self.edit_install_dir.setReadOnly(True)
+        install_hint = self.default_install_dir or os.path.expanduser("~")
+        self.edit_install_dir.setText(install_hint)
+        btn_pick_install = QPushButton("选择目录")
+        btn_pick_install.setObjectName("btnBack")
+        btn_pick_install.clicked.connect(self._pick_install_dir)
+        install_row.addWidget(self.edit_install_dir, 1)
+        install_row.addWidget(btn_pick_install)
+        install_layout.addLayout(install_row)
+
+        self.lbl_install_preview = QLabel("")
+        self.lbl_install_preview.setWordWrap(True)
+        self.lbl_install_preview.setStyleSheet("font-size: 14px; opacity: 0.9;")
+        install_layout.addWidget(self.lbl_install_preview)
+        self._refresh_install_preview()
+
+        layout.addWidget(install_card)
+
+        startup_card = QFrame()
+        startup_card.setObjectName("guideCard")
+        startup_layout = QVBoxLayout(startup_card)
+        startup_layout.setContentsMargins(16, 14, 16, 14)
+        startup_layout.setSpacing(8)
+
+        startup_title = QLabel("安装后行为")
+        startup_title.setStyleSheet("font-size: 18px; font-weight: 900;")
+        startup_layout.addWidget(startup_title)
+
+        self.cb_startup = QCheckBox("随 Windows 启动后在后台运行（推荐）")
+        self.cb_startup.setChecked(True)
+        startup_layout.addWidget(self.cb_startup)
+
+        self.cb_shortcut = QCheckBox("在桌面创建快捷入口")
+        self.cb_shortcut.setChecked(True)
+        startup_layout.addWidget(self.cb_shortcut)
+
+        startup_note = QLabel("说明：以上选项仅首次安装时执行，后续可在设置页修改。")
+        startup_note.setWordWrap(True)
+        startup_note.setStyleSheet("font-size: 14px; opacity: 0.88;")
+        startup_layout.addWidget(startup_note)
+
+        layout.addWidget(startup_card)
+        layout.addStretch()
+        return page
+
+    def _pick_install_dir(self):
+        start_dir = self.edit_install_dir.text().strip() or os.path.expanduser("~")
+        selected = QFileDialog.getExistingDirectory(self, "选择安装目录", start_dir)
+        if selected:
+            self.edit_install_dir.setText(selected)
+            self._refresh_install_preview()
+
+    def _refresh_install_preview(self):
+        if not hasattr(self, "edit_install_dir") or not hasattr(self, "lbl_install_preview"):
+            return
+        install_dir = self.edit_install_dir.text().strip() or os.path.expanduser("~")
+        self.lbl_install_preview.setText(
+            f"安装后将使用目录：{install_dir}\\Autosorter\n"
+            f"配置文件将与程序放在同一目录。"
+        )
+
+    def _update_nav_state(self):
+        idx = self.stack.currentIndex()
+        total = self.stack.count()
+        self.lbl_step.setText(f"第 {idx + 1} 步，共 {total} 步")
+        self.btn_back.setVisible(idx > 0)
+        self.btn_next.setText("开始使用" if idx == total - 1 else "下一步")
+
     def go_next(self):
         idx = self.stack.currentIndex()
-        if idx < 2:
+        total = self.stack.count()
+        if idx < total - 1:
             self.stack.setCurrentIndex(idx + 1)
-            self.lbl_step.setText(f"第 {idx + 2} 步，共 3 步")
-            self.btn_back.setVisible(True)
-            if idx + 1 == 2:
-                self.btn_next.setText("开始使用")
+            self._update_nav_state()
         else:
             self._finish()
 
@@ -575,10 +747,7 @@ class OnboardingWizard(QDialog):
         idx = self.stack.currentIndex()
         if idx > 0:
             self.stack.setCurrentIndex(idx - 1)
-            self.lbl_step.setText(f"第 {idx} 步，共 3 步")
-            self.btn_next.setText("下一步")
-            if idx == 1:
-                self.btn_back.setVisible(False)
+            self._update_nav_state()
 
     def _finish(self):
         # 收集勾选的监控目录
@@ -593,6 +762,9 @@ class OnboardingWizard(QDialog):
 
         enable_startup = self.cb_startup.isChecked()
         need_shortcut = self.cb_shortcut.isChecked()
+        install_dir = self.edit_install_dir.text().strip() if hasattr(self, "edit_install_dir") else ""
+        if install_dir:
+            self.target_dir = install_dir
 
         self.selected_dirs = selected
         self.result_payload = {
@@ -607,6 +779,9 @@ class OnboardingWizard(QDialog):
             "startup": {
                 "enabled": enable_startup,
                 "create_shortcut": need_shortcut,
+            },
+            "installation": {
+                "install_dir": install_dir,
             },
         }
 

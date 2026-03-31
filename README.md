@@ -1,50 +1,93 @@
-# Autosorter v1.3.0
+# Autosorter
 
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Python](https://img.shields.io/badge/python-3.8%2B-green.svg)
 ![UI](https://img.shields.io/badge/UI-PyQt6-orange.svg)
 
-Autosorter 是一个基于 PyQt6 的桌面文件整理助手，支持实时监听、扫描整理、历史回滚和主题切换。
+Autosorter 是一款桌面文件整理助手，核心目标是让「新文件到达」这件事变得可感知、可决策、可回滚。它通过目录监听、规则归类、可选 LLM 推荐和历史撤销机制，帮助你在不中断主工作流的前提下保持文件系统整洁。
 
-## v1.3.0 更新清单
+当前版本：`v1.4.0`（见 `main.py` 中 `APP_VERSION`）
 
--工作台标签栏 UI 与布局优化。
-- 工作台入口行为拆分：
-	- 右键“打开工作台”默认打开扫描、历史、设置三个标签。
-	- 右键“工作台：扫描 / 历史记录 / 设置”仅打开对应单标签。
-- 全部界面的最小化、最大化、关闭按钮补齐提示标签。
-- 单独弹出的设置、扫描、历史窗口补齐最大化按钮能力。
-- 扫描支持可执行文件类型：exe、msi、bat、cmd、com、scr、ps1、vbs、jar。
-- 双击快捷方式触发二次启动时，不再弹“已在运行”提示框，仅唤起已运行实例。
-- 扫描批量自动分发改为“按扩展名自动归类”。
-- 扫描结果分组改为按扩展名大类展示（含“无后缀”）。
-- 大类内文件排序增强：
-	- 英文按首字母排序。
-	- 中文按拼音首字母排序（无第三方依赖）。
-- 扫描页新增“大类筛选”下拉框，并与文件名搜索联动过滤。
-- 删除到回收站后的历史撤销流程修复：删除记录可进入撤销流程，回收站恢复逻辑增强。
+## 功能概览（完整）
 
-## 核心功能
+1. 实时监听与即时弹窗
+- 支持多目录后台监听。
+- 通过缓冲合并机制降低高频事件造成的弹窗打扰。
+- 新文件弹窗支持：一键按推荐归类、手动选择目录、一键删除（进回收站）、暂不处理。
+- 支持弹窗自动关闭时长配置。
 
-- 实时监听目录变化，支持缓冲合并，减少高频弹窗。
-- 本地规则优先的文件整理建议，必要时可接入 LLM 补充判断。
-- 扫描页支持批量勾选、按扩展名大类筛选、关键词检索。
-- 一键删除至回收站，并支持撤销恢复。
-- 历史记录可追溯移动、删除、撤销等操作。
-- 引导页初始化配置，支持托盘常驻与工作台多标签操作。
+2. 智能推荐（规则 + 习惯 + 可选 LLM）
+- 本地规则可按扩展名推荐目标目录。
+- 结合历史操作习惯增强推荐稳定性。
+- 可选接入 LLM，异步返回推荐目录并回填到弹窗。
+- 支持多服务商配置（通过 `config/llm_providers.json`）。
 
-## 环境要求
+3. 批量扫描与分发
+- 支持“扫描默认监听目录”。
+- 支持“扫描指定文件夹”。
+- 扫描结果可在工作台中集中批量处理。
+- 支持按推荐结果进行批量分发。
+
+4. 删除与撤销安全
+- 删除进入系统回收站，不执行直接物理删除。
+- 支持成功提示弹窗中的快捷撤销。
+- 支持从历史记录中单条撤销或按筛选结果批量撤销。
+- 对回收站恢复提供兜底恢复逻辑，提升异常场景可恢复性。
+
+5. 历史追踪与可审计
+- 持久记录 `move`、`new`、`delete`、`undo`、`rename` 等操作。
+- 历史面板支持筛选与检索。
+- 可用于回溯整理行为和问题排查。
+
+6. 工作台与多标签交互
+- 提供统一工作台，内置扫描、历史、设置页。
+- 标签页支持关闭、切换。
+- 支持将标签拖出为独立窗口，再回附到工作台。
+
+7. 系统托盘与后台运行
+- 常驻系统托盘，支持单击/双击快速唤起工作台。
+- 托盘菜单提供：打开工作台、立即扫描、扫描指定目录、退出等操作。
+- 支持“勿扰模式（暂停弹窗）”和“监听开关（运行中/已暂停）”。
+
+8. 首次启动引导
+- 首次运行自动进入引导流程。
+- 可在引导中配置监听目录、LLM 提供商和 API Key。
+- 引导结果写入运行时配置，后续可在设置中继续调整。
+
+9. 主题与设置热更新
+- 支持 `light`、`dark`、`system` 三种主题模式。
+- 托盘菜单、工作台、历史与设置面板统一跟随主题刷新。
+- 设置保存后可热更新监听目录、缓冲时间、后缀白名单、排除规则等。
+
+10. Windows 集成能力
+- 支持开机自动后台启动（注册表 Run 项）。
+- 支持一键创建桌面快捷方式。
+- 打包版支持单实例运行，重复启动会唤起已运行实例工作台。
+
+11. 打包与运行时一致性
+- 提供一键打包脚本与通用打包脚本。
+- 打包后运行配置优先使用可执行文件同目录，便于携带部署。
+- 支持安装目标路径记录与后续自更新式覆盖启动。
+
+## 技术栈
+
+- Python
+- PyQt6
+- watchdog
+- send2trash
+- PyInstaller
+
+## 运行环境
 
 - Python 3.8+
-- Windows / Linux / macOS（当前主要优化 Windows 体验）
+- Windows / Linux / macOS（当前以 Windows 体验为主）
 
 ## 快速开始
 
-1. 克隆项目并进入目录
+1. 进入项目目录
 
 ```bash
-git clone <your-repo-url>
-cd Autosorter
+cd Autosorter-masterv1.1.0
 ```
 
 2. 创建虚拟环境
@@ -79,39 +122,51 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-5. 运行应用
+5. 启动应用
 
 ```bash
 python main.py
 ```
 
-## 配置说明
+## 配置文件说明
 
-项目包含两类主要配置：
+- `config/default.ini`：默认配置模板
+- `config/user.ini`：用户本地配置
+- `config/llm_providers.json`：LLM 服务商模板
 
-- config.ini：监听目录、后缀白名单、UI 主题、行为参数。
-- config.json：LLM provider、API key、base URL、模型、启动偏好。
+常用配置项（`config/default.ini` / `config/user.ini`）：
 
-常用配置项：
+- `[monitor].watch_dirs`：监听目录列表
+- `[monitor].allowed_extensions`：允许处理的文件后缀
+- `[monitor].exclude_patterns`：排除规则
+- `[archive].target_dir`：默认归档目录
+- `[ui].theme`：`light` / `dark` / `system`
+- `[behavior].buffer_interval_ms`：事件缓冲时间（毫秒）
+- `[behavior].toast_auto_close_seconds`：弹窗自动关闭时间（1-60 秒）
 
-- [monitor].watch_dirs：监听目录（逗号分隔）
-- [monitor].allowed_extensions：允许处理后缀
-- [monitor].exclude_patterns：排除规则
-- [archive].target_dir：归档目标目录
-- [ui].theme：light / dark
-- [behavior].buffer_interval_ms：缓冲时间（毫秒）
+## LLM 推荐（可选）
 
-## 打包为可执行文件
+如果你希望在弹窗中启用智能推荐：
 
-### Windows 一键打包
+1. 在配置中启用 LLM 相关选项。
+2. 正确填写服务商参数（API Key、Base URL、Model）。
+3. 确保网络连通。
+
+相关代码位于：
+
+- `app/llm/llm_router.py`
+- `app/llm/adapters/`
+- `app/llm/prompts/`
+
+## 打包发布
+
+Windows 一键脚本：
 
 ```bat
 build_win.bat
 ```
 
-该脚本会安装依赖、清理旧产物并生成单文件 Autosorter.exe。
-
-### 跨平台打包脚本
+通用打包脚本：
 
 ```bash
 python build.py
@@ -124,7 +179,14 @@ python build.py --skip-install
 python build.py --dry-run
 ```
 
-打包完成后，Windows 下会在项目根目录得到 Autosorter.exe。
+默认产物：
+
+- `dist/Autosorter.exe`
+
+说明：
+
+- 打包脚本会校验根目录 `app.ico`。
+- 打包运行时配置优先使用可执行文件同目录（便于携带和迁移）。
 
 ## 测试
 
@@ -132,20 +194,23 @@ python build.py --dry-run
 pytest -q
 ```
 
-当前测试仍在持续补充中，建议对关键流程（扫描、移动、删除、撤销、主题切换）进行手动回归。
+主要测试覆盖：
+
+- `tests/test_history_undo.py`
+- `tests/test_recycle_bin.py`
+- `tests/test_llm_intent_inference.py`
+- `tests/test_frameless_window.py`
 
 ## 项目结构（简要）
 
 ```text
-Autosorter/
+Autosorter-masterv1.1.0/
 ├── main.py
-├── ui.py
+├── config.py
 ├── watcher.py
 ├── executor.py
 ├── database.py
-├── settings_dialog.py
-├── history_dialog.py
-├── onboarding.py
+├── ui.py
 ├── app/
 │   ├── core/
 │   ├── domain/
@@ -154,28 +219,25 @@ Autosorter/
 │   ├── ui/
 │   └── workflows/
 ├── config/
-├── data/
+├── scripts/
 └── tests/
 ```
 
 ## 常见问题
 
-1. 启动后无整理提示
+1. 监听后没有弹出建议
+- 检查监听目录是否存在且可访问。
+- 检查 `allowed_extensions` 是否包含目标文件后缀。
+- 检查 `exclude_patterns` 是否误匹配。
 
-- 检查 config.ini 中 watch_dirs 是否有效。
-- 检查 allowed_extensions 是否包含目标文件后缀。
-- 检查 exclude_patterns 是否误排除目标目录。
+2. LLM 推荐无返回或超时
+- 检查 API Key / Base URL / Model。
+- 检查网络和服务商可用性。
 
-2. LLM 推荐未触发
+3. 打包版与源码版行为差异
+- 打包版读取的是可执行文件同目录下的运行配置。
+- 请确认该目录下 `config.json` 与初始化标记是否符合预期。
 
-- 检查 config.json 的 provider、api_key、base_url、model。
-- 网络异常时会自动回退到本地推荐策略。
+## 许可证
 
-3. 打包后图标异常
-
-- 确认根目录存在有效 app.ico。
-- 优先使用 build.py 或 build_win.bat 进行标准构建。
-
-## License
-
-MIT
+MIT License

@@ -65,10 +65,8 @@ def move_output_for_windows() -> None:
         return
 
     dist_exe = ROOT / "dist" / "Autosorter.exe"
-    final_exe = ROOT / "Autosorter.exe"
     if dist_exe.exists():
-        shutil.move(str(dist_exe), str(final_exe))
-        print(f"[OK] 输出已移动到: {final_exe}")
+        print(f"[OK] 输出文件已生成: {dist_exe}")
     else:
         print("[WARN] 未在 dist 目录找到 Autosorter.exe")
 

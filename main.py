@@ -4,17 +4,16 @@ import json
 import shutil
 import subprocess
 import logging
+import time
 from typing import Optional
 
 from PyQt6.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QStyle, QDialog, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTabWidget, QPushButton, QTabBar
 from PyQt6.QtGui import QAction, QIcon
-from PyQt6.QtCore import Qt, QObject, pyqtSignal, QTimer, QLockFile, QDir, QPoint, QSize
+from PyQt6.QtCore import Qt, QObject, pyqtSignal, QTimer, QLockFile, QDir, QPoint, QSize, QEvent, QRect
 
 import config as cfg
 from watcher import start_watcher, stop_watcher
-from ui import (ToastNotification, SuccessToast, ScanResultDialog,
-                apply_theme, get_current_theme, toggle_theme,
-                _current_theme_is_dark, DARK_THEME, LIGHT_THEME)
+from ui import ToastNotification, SuccessToast, ScanResultDialog, get_current_theme
 import ui as ui_module
 from executor import FileExecutor
 from onboarding import OnboardingWizard
@@ -29,19 +28,38 @@ logging.basicConfig(
     datefmt='%Y-%m-%d %H:%M:%S'
 )
 
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"
+
+
+def _is_system_dark_mode() -> bool:
+    app = QApplication.instance()
+    if not app:
+        return False
+    try:
+        return app.styleHints().colorScheme() == Qt.ColorScheme.Dark
+    except Exception:
+        return False
+
+
+def _resolve_theme_dark_flag(theme_name: str) -> bool:
+    name = (theme_name or "light").strip().lower()
+    if name == "system":
+        return _is_system_dark_mode()
+    return name == "dark"
 
 
 def _runtime_base_dir() -> str:
     if getattr(sys, "frozen", False):
-        return cfg.get_app_data_dir()
+        # 打包后将运行配置放到 exe 同目录，方便携带与迁移。
+        return os.path.dirname(os.path.abspath(sys.executable))
     return os.path.dirname(os.path.abspath(__file__))
 
 
 RUNTIME_CONFIG_FILE = os.path.join(_runtime_base_dir(), "config.json")
 USER_INIT_MARKER_FILE = os.path.join(_runtime_base_dir(), ".autosorter_user_initialized")
 SHOW_ALL_SIGNAL_FILE = os.path.join(QDir.tempPath(), "Autosorter.show_all.signal")
-INSTALLED_EXE_FILE = os.path.join(_runtime_base_dir(), "Autosorter.exe")
+INSTALLED_EXE_FILE = os.path.join(_runtime_base_dir(), "Autosorter", "Autosorter.exe")
+INSTALL_META_FILE = os.path.join(_runtime_base_dir(), "install_meta.json")
 _single_instance_lock: Optional[QLockFile] = None
 SCAN_EXECUTABLE_EXTENSIONS = {
     ".exe", ".msi", ".bat", ".cmd", ".com", ".scr", ".ps1", ".vbs", ".jar"
@@ -59,21 +77,149 @@ def resource_path(relative_path):
     return os.path.join(base_path, relative_path)
 
 
-def ensure_installed_executable() -> bool:
-    """Windows 打包版：首次从下载目录运行时自动落地到固定目录并覆盖旧版本。"""
+def _load_installed_executable_path() -> str:
+    try:
+        if not os.path.exists(INSTALL_META_FILE):
+            return ""
+        with open(INSTALL_META_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        path = data.get("installed_exe", "") if isinstance(data, dict) else ""
+        return path if isinstance(path, str) else ""
+    except Exception as e:
+        logging.warning(f"读取安装路径元数据失败: {e}")
+        return ""
+
+
+def _save_installed_executable_path(path: str):
+    try:
+        os.makedirs(os.path.dirname(INSTALL_META_FILE), exist_ok=True)
+        with open(INSTALL_META_FILE, "w", encoding="utf-8") as f:
+            json.dump({"installed_exe": path}, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        logging.warning(f"写入安装路径元数据失败: {e}")
+
+
+def _normalize_install_dir(raw_dir: str) -> str:
+    path = os.path.abspath((raw_dir or "").strip())
+    if not path:
+        return ""
+    if os.path.basename(path).lower() != "autosorter":
+        path = os.path.join(path, "Autosorter")
+    return path
+
+
+def _default_install_dir() -> str:
+    return _normalize_install_dir(os.path.dirname(os.path.abspath(INSTALLED_EXE_FILE)))
+
+
+def _load_install_dir_from_runtime(runtime_config: dict | None) -> str:
+    if not isinstance(runtime_config, dict):
+        return ""
+    install_cfg = runtime_config.get("installation", {})
+    if not isinstance(install_cfg, dict):
+        return ""
+    return _normalize_install_dir(str(install_cfg.get("install_dir", "")))
+
+
+def _resolve_install_target_exe(current_exe: str, runtime_config: dict | None = None) -> str:
+    saved = _load_installed_executable_path().strip()
+    default_target = os.path.abspath(INSTALLED_EXE_FILE)
+    preferred_dir = _load_install_dir_from_runtime(runtime_config) or _default_install_dir()
+    preferred_target = os.path.join(preferred_dir, "Autosorter.exe")
+
+    current_exe = os.path.abspath(current_exe)
+    if os.path.normcase(os.path.dirname(current_exe)) == os.path.normcase(preferred_dir):
+        _save_installed_executable_path(current_exe)
+        return current_exe
+
+    if saved:
+        return os.path.abspath(saved)
+
+    if os.path.normcase(current_exe) == os.path.normcase(default_target):
+        _save_installed_executable_path(default_target)
+        return default_target
+
+    _save_installed_executable_path(preferred_target)
+    return os.path.abspath(preferred_target)
+
+
+def ensure_installed_executable(runtime_config: dict | None = None) -> bool:
+    """Windows 打包版：安装到独立目录，后续自动覆盖该目录并启动目标程序。"""
     if not getattr(sys, "frozen", False) or sys.platform != "win32":
         return False
 
     current_exe = os.path.abspath(sys.executable)
-    target_exe = os.path.abspath(INSTALLED_EXE_FILE)
+    target_exe = _resolve_install_target_exe(current_exe, runtime_config)
 
     if os.path.normcase(current_exe) == os.path.normcase(target_exe):
         return False
 
     try:
-        os.makedirs(os.path.dirname(target_exe), exist_ok=True)
-        shutil.copy2(current_exe, target_exe)
-        subprocess.Popen([target_exe], cwd=os.path.dirname(target_exe))
+        global _single_instance_lock
+        target_dir = os.path.dirname(target_exe)
+        os.makedirs(target_dir, exist_ok=True)
+
+        # 先将本次引导结果写入目标目录，避免重启后因缺少运行配置再次进入引导页。
+        if isinstance(runtime_config, dict):
+            try:
+                install_cfg = runtime_config.get("installation", {})
+                if not isinstance(install_cfg, dict):
+                    install_cfg = {}
+                install_cfg["install_dir"] = target_dir
+                runtime_config["installation"] = install_cfg
+
+                target_runtime_file = os.path.join(target_dir, "config.json")
+                with open(target_runtime_file, "w", encoding="utf-8") as f:
+                    json.dump(runtime_config, f, ensure_ascii=False, indent=2)
+
+                target_marker_file = os.path.join(target_dir, ".autosorter_user_initialized")
+                with open(target_marker_file, "w", encoding="utf-8") as f:
+                    f.write("initialized")
+            except Exception as cfg_err:
+                logging.warning(f"写入目标运行配置失败: {cfg_err}")
+
+        try:
+            target_meta = os.path.join(target_dir, "install_meta.json")
+            with open(target_meta, "w", encoding="utf-8") as f:
+                json.dump({"installed_exe": target_exe}, f, ensure_ascii=False, indent=2)
+        except Exception as meta_err:
+            logging.warning(f"写入目标安装元数据失败: {meta_err}")
+
+        source_dir = os.path.dirname(current_exe)
+        source_inner = os.path.join(source_dir, "_internal")
+        if os.path.isdir(source_inner):
+            shutil.copytree(source_dir, target_dir, dirs_exist_ok=True)
+        else:
+            shutil.copy2(current_exe, target_exe)
+            # onefile 模式下同步迁移运行配置，确保配置和 exe 放在同一目录。
+            sidecar_files = ["config.json", ".autosorter_user_initialized", "install_meta.json"]
+            for name in sidecar_files:
+                src = os.path.join(source_dir, name)
+                dst = os.path.join(target_dir, name)
+                if os.path.exists(src):
+                    try:
+                        shutil.copy2(src, dst)
+                    except Exception as copy_err:
+                        logging.warning(f"复制运行配置失败({name}): {copy_err}")
+
+        _save_installed_executable_path(target_exe)
+        if _single_instance_lock is not None:
+            _single_instance_lock.unlock()
+            _single_instance_lock = None
+        subprocess.Popen([target_exe], cwd=target_dir)
+
+        # 安装切换成功后，清理源目录中的运行侧边文件，避免用户看到重复记录。
+        source_dir = os.path.dirname(current_exe)
+        if os.path.normcase(source_dir) != os.path.normcase(target_dir):
+            for name in ("config.json", ".autosorter_user_initialized", "install_meta.json"):
+                stale_path = os.path.join(source_dir, name)
+                if not os.path.exists(stale_path):
+                    continue
+                try:
+                    os.remove(stale_path)
+                except Exception as cleanup_err:
+                    logging.warning(f"清理源目录残留文件失败({name}): {cleanup_err}")
+
         return True
     except Exception as e:
         logging.error(f"自动覆盖安装失败，将继续运行当前 exe: {e}")
@@ -163,7 +309,7 @@ def ensure_runtime_onboarding(kf: dict) -> tuple[dict, bool]:
     if not need_onboarding:
         return runtime, False
 
-    wizard = OnboardingWizard(kf)
+    wizard = OnboardingWizard(kf, default_install_dir=_default_install_dir())
     if wizard.exec() == OnboardingWizard.DialogCode.Accepted and wizard.result_payload:
         wizard.result_payload["initialized_by_user"] = True
         save_runtime_config(wizard.result_payload)
@@ -181,6 +327,9 @@ def ensure_runtime_onboarding(kf: dict) -> tuple[dict, bool]:
             "api_key": "YOUR_API_KEY",
             "base_url": "https://api.openai.com/v1",
             "model": "gpt-4o-mini",
+        },
+        "installation": {
+            "install_dir": _default_install_dir(),
         },
     }
     save_runtime_config(fallback)
@@ -254,14 +403,14 @@ class DetachedTabWindow(QDialog):
         self._drag_offset = QPoint()
         self.setWindowTitle(f"Autosorter - {tab_label}")
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
         self.resize(980, 700)
         if owner.windowIcon() and not owner.windowIcon().isNull():
             self.setWindowIcon(owner.windowIcon())
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(10, 10, 10, 10)
+        outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
         self.root_card = QWidget()
@@ -289,7 +438,7 @@ class DetachedTabWindow(QDialog):
         self.btn_close = QPushButton("×")
         self.btn_close.setObjectName("detachedWindowBtnClose")
         self.btn_close.setToolTip("关闭")
-        self.btn_min.clicked.connect(lambda: ui_module.animate_minimize(self))
+        self.btn_min.clicked.connect(self.showMinimized)
         self.btn_max.clicked.connect(self._toggle_max_restore)
         self.btn_close.clicked.connect(self.close)
         hl.addWidget(self.btn_min)
@@ -306,7 +455,7 @@ class DetachedTabWindow(QDialog):
         theme = get_current_theme()
         self.setStyleSheet(
             f"""
-            QDialog {{ background: transparent; }}
+            QDialog {{ background: {theme.get('panel_bg', theme['bg_color'])}; }}
             QWidget {{
                 color: {theme['text_color']};
                 font-family: "Microsoft YaHei", "Segoe UI";
@@ -315,7 +464,7 @@ class DetachedTabWindow(QDialog):
             QWidget#detachedRootCard {{
                 background: {theme.get('panel_bg', theme['bg_color'])};
                 border: 1px solid {theme['border_color']};
-                border-radius: 16px;
+                border-radius: 0px;
             }}
             QWidget#detachedHeaderBar {{
                 background: {theme['list_select']};
@@ -333,6 +482,11 @@ class DetachedTabWindow(QDialog):
                 max-height: 30px;
                 font-size: 15px;
                 font-weight: 900;
+            }}
+            QPushButton#detachedWindowBtn:hover {{
+                background-color: {theme['list_select']};
+                color: {theme['text_color']};
+                border: 1px solid {theme['border_color']};
             }}
             QPushButton#detachedWindowBtnClose:hover {{
                 background-color: #E64553;
@@ -372,6 +526,28 @@ class DetachedTabWindow(QDialog):
         else:
             self.showMaximized()
 
+    def _restore_geometry_after_animated_minimize(self):
+        try:
+            if self.isMinimized() or self.isMaximized() or self.isFullScreen():
+                return
+            geo = getattr(self, "_pre_minimize_geometry", None)
+            if isinstance(geo, QRect) and geo.width() > 120 and geo.height() > 120:
+                self.setGeometry(geo)
+        except Exception:
+            logging.exception("恢复分离窗口几何失败")
+        finally:
+            self._restore_geometry_pending = False
+
+    def changeEvent(self, event):
+        try:
+            if event.type() == QEvent.Type.WindowStateChange:
+                pending = bool(getattr(self, "_restore_geometry_pending", False))
+                if pending and not self.isMinimized():
+                    QTimer.singleShot(0, self._restore_geometry_after_animated_minimize)
+            super().changeEvent(event)
+        except Exception:
+            logging.exception("处理分离窗口状态变化失败")
+
     def closeEvent(self, event):
         if self.page is not None:
             self.owner.reattach_tab(self.tab_key, self.page)
@@ -397,22 +573,29 @@ class UnifiedWorkspaceWindow(QDialog):
         self._center()
 
     def _workspace_stylesheet(self, theme: dict) -> str:
+        is_dark = bool(ui_module._current_theme_is_dark)
+        root_bg = "#1D2635" if is_dark else "#F6FAFF"
+        pane_bg = "#222D3D" if is_dark else "#FFFFFF"
+        header_bg = "#2F3E56" if is_dark else "#CFE5FB"
+        tab_idle_bg = "#2A3548" if is_dark else "#F4F8FD"
+        tab_selected_bg = "#364761" if is_dark else "#B9DAF8"
+        tab_idle_text = "#D7E3FA" if is_dark else "#3D4B62"
         return f"""
-            QDialog {{ background: transparent; }}
+            QDialog {{ background: {root_bg}; }}
             QWidget {{
                 color: {theme['text_color']};
                 font-family: "Microsoft YaHei", "Segoe UI";
                 background: transparent;
             }}
             #rootCard {{
-                background-color: {theme.get('panel_bg', theme['bg_color'])};
+                background-color: {root_bg};
                 border: 1px solid {theme['border_color']};
-                border-radius: 18px;
+                border-radius: 0px;
             }}
             #headerBar {{
-                background-color: {theme['list_select']};
-                border-top-left-radius: 18px;
-                border-top-right-radius: 18px;
+                background-color: {header_bg};
+                border-top-left-radius: 0px;
+                border-top-right-radius: 0px;
             }}
             #tabShell {{
                 background: transparent;
@@ -421,7 +604,7 @@ class UnifiedWorkspaceWindow(QDialog):
             QTabWidget::pane {{
                 border: 1px solid {theme['border_color']};
                 border-radius: 12px;
-                background: {theme.get('panel_bg', theme['bg_color'])};
+                background: {pane_bg};
                 top: 6px;
             }}
             QTabWidget::tab-bar {{
@@ -432,8 +615,8 @@ class UnifiedWorkspaceWindow(QDialog):
                 background: transparent;
             }}
             QTabBar::tab {{
-                background: {theme.get('panel_bg', theme['bg_color'])};
-                color: {theme['muted_text']};
+                background: {tab_idle_bg};
+                color: {tab_idle_text};
                 border: 1px solid {theme['border_color']};
                 border-top-left-radius: 12px;
                 border-top-right-radius: 12px;
@@ -450,7 +633,7 @@ class UnifiedWorkspaceWindow(QDialog):
                 color: {theme['text_color']};
             }}
             QTabBar::tab:selected {{
-                background: {theme['list_select']};
+                background: {tab_selected_bg};
                 color: {theme['text_color']};
                 border-color: {theme['border_color']};
                 border-bottom: 2px solid {theme['accent']};
@@ -514,6 +697,27 @@ class UnifiedWorkspaceWindow(QDialog):
                 font-size: 16px;
                 font-weight: 900;
             }}
+            QPushButton#windowBtn:hover {{
+                background-color: {theme['list_select']};
+                color: {theme['text_color']};
+                border: 1px solid {theme['border_color']};
+            }}
+            QPushButton#themeModeBtn {{
+                background-color: {theme['btn_bg']};
+                color: {theme['btn_text']};
+                border: 1px solid {theme['border_color']};
+                border-radius: 8px;
+                min-height: 34px;
+                max-height: 34px;
+                min-width: 78px;
+                max-width: 78px;
+                font-size: 13px;
+                font-weight: 800;
+            }}
+            QPushButton#themeModeBtn:hover {{
+                background-color: {theme['list_select']};
+                color: {theme['text_color']};
+            }}
             QPushButton#windowBtnClose:hover {{
                 background-color: #E64553;
                 color: #FFFFFF;
@@ -538,7 +742,7 @@ class UnifiedWorkspaceWindow(QDialog):
     def _build_ui(self):
         theme = get_current_theme()
         self.setWindowTitle("Autosorter 工作台")
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
         self.resize(1080, 760)
         self.setMinimumSize(900, 640)
@@ -547,9 +751,10 @@ class UnifiedWorkspaceWindow(QDialog):
             self.setWindowIcon(QIcon(icon_path))
 
         self.setStyleSheet(self._workspace_stylesheet(theme))
+        self._update_theme_button_tooltip()
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(10, 10, 10, 10)
+        outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
         root = QWidget()
@@ -570,9 +775,17 @@ class UnifiedWorkspaceWindow(QDialog):
         hl.addStretch()
 
         self.btn_theme = QPushButton("🌓")
-        self.btn_theme.setObjectName("windowBtn")
-        self.btn_theme.setToolTip("切换浅色/深色")
-        self.btn_theme.clicked.connect(self.controller.on_toggle_theme)
+        self.btn_theme.setObjectName("themeModeBtn")
+        self.btn_theme_menu = QMenu(self)
+        self._apply_theme_menu_style(theme)
+        action_theme_light = self.btn_theme_menu.addAction("浅色模式")
+        action_theme_light.triggered.connect(lambda: self.controller.set_theme_mode("light"))
+        action_theme_dark = self.btn_theme_menu.addAction("深色模式")
+        action_theme_dark.triggered.connect(lambda: self.controller.set_theme_mode("dark"))
+        action_theme_system = self.btn_theme_menu.addAction("跟随系统")
+        action_theme_system.triggered.connect(lambda: self.controller.set_theme_mode("system"))
+        self.btn_theme.clicked.connect(self._show_theme_menu)
+        self._update_theme_button_tooltip()
         hl.addWidget(self.btn_theme)
 
         self.btn_min = QPushButton("−")
@@ -584,7 +797,7 @@ class UnifiedWorkspaceWindow(QDialog):
         self.btn_close = QPushButton("×")
         self.btn_close.setObjectName("windowBtnClose")
         self.btn_close.setToolTip("关闭")
-        self.btn_min.clicked.connect(lambda: ui_module.animate_minimize(self))
+        self.btn_min.clicked.connect(self.showMinimized)
         self.btn_max.clicked.connect(self._toggle_max_restore)
         self.btn_close.clicked.connect(self.close)
         hl.addWidget(self.btn_min)
@@ -619,6 +832,29 @@ class UnifiedWorkspaceWindow(QDialog):
         tab_shell_layout.addWidget(self.tab_widget)
         root_layout.addWidget(tab_shell)
         outer.addWidget(root)
+
+    def _apply_theme_menu_style(self, theme: dict):
+        if not hasattr(self, "btn_theme_menu"):
+            return
+        self.btn_theme_menu.setStyleSheet(
+            f"""
+            QMenu {{
+                background: {theme['list_bg']};
+                color: {theme['text_color']};
+                border: 1px solid {theme['border_color']};
+                border-radius: 8px;
+                padding: 6px;
+            }}
+            QMenu::item {{
+                padding: 8px 18px;
+                border-radius: 6px;
+            }}
+            QMenu::item:selected {{
+                background: {theme['list_select']};
+                color: {theme['text_color']};
+            }}
+            """
+        )
 
     def _make_tab_container(self):
         w = QWidget()
@@ -695,9 +931,10 @@ class UnifiedWorkspaceWindow(QDialog):
         if page is None:
             if key == "scan":
                 page, lay = self._make_tab_container()
+                lay.setAlignment(Qt.AlignmentFlag.AlignTop)
 
                 bar = QHBoxLayout()
-                bar.setContentsMargins(2, 2, 2, 8)
+                bar.setContentsMargins(2, 2, 2, 4)
                 bar.setSpacing(8)
                 btn_scan = QPushButton("🔍 立即扫描默认目录")
                 btn_scan.clicked.connect(lambda: self.controller.scan_unclassified_files())
@@ -707,8 +944,8 @@ class UnifiedWorkspaceWindow(QDialog):
                 btn_scan_custom.setObjectName("scanToolbarBtn")
                 btn_scan.setMinimumWidth(230)
                 btn_scan_custom.setMinimumWidth(210)
-                btn_scan.setMinimumHeight(44)
-                btn_scan_custom.setMinimumHeight(44)
+                btn_scan.setMinimumHeight(40)
+                btn_scan_custom.setMinimumHeight(40)
                 self.scan_toolbar_buttons = [btn_scan, btn_scan_custom]
                 bar.addWidget(btn_scan)
                 bar.addWidget(btn_scan_custom)
@@ -716,8 +953,11 @@ class UnifiedWorkspaceWindow(QDialog):
                 lay.addLayout(bar)
 
                 self.scan_layout = lay
-                self.scan_placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                theme_for_placeholder = get_current_theme()
+                self.scan_placeholder.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+                self.scan_placeholder.setStyleSheet(f"font-size: 14px; color: {theme_for_placeholder['muted_text']}; padding-top: 8px;")
                 self.scan_layout.addWidget(self.scan_placeholder)
+                self.scan_layout.addStretch(1)
             elif key == "history":
                 self.history_panel = HistoryDialog(self.controller.db, self)
                 self.history_panel.sig_undo_records.connect(self.controller.on_undo_history_records)
@@ -783,7 +1023,7 @@ class UnifiedWorkspaceWindow(QDialog):
         dialog.setParent(self)
         dialog.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
         self._set_panel_embedded(dialog, True)
-        layout.addWidget(dialog)
+        layout.addWidget(dialog, 1)
         dialog.show()
 
     def detach_tab_by_index(self, index: int):
@@ -829,9 +1069,28 @@ class UnifiedWorkspaceWindow(QDialog):
         self._apply_embed_state_for_key(key, True)
         self._detached_windows.pop(key, None)
 
+    def _show_theme_menu(self):
+        if not hasattr(self, "btn_theme_menu"):
+            return
+        self.btn_theme_menu.exec(self.btn_theme.mapToGlobal(self.btn_theme.rect().bottomLeft()))
+
+    def _update_theme_button_tooltip(self):
+        if not hasattr(self, "btn_theme"):
+            return
+        mode = cfg.get_theme(self.controller.app_config)
+        label_map = {
+            "light": "浅色模式",
+            "dark": "深色模式",
+            "system": "跟随系统",
+        }
+        mode_text = label_map.get(mode, "浅色模式")
+        self.btn_theme.setToolTip(f"主题模式：{mode_text}（点击可切换）")
+
     def refresh_theme(self):
         theme = get_current_theme()
         self.setStyleSheet(self._workspace_stylesheet(theme))
+        self._apply_theme_menu_style(theme)
+        self._update_theme_button_tooltip()
         if hasattr(self, "scan_placeholder") and self.scan_placeholder:
             self.scan_placeholder.setStyleSheet(f"font-size: 14px; color: {theme['muted_text']};")
         if self.scan_panel and hasattr(self.scan_panel, "init_style"):
@@ -868,8 +1127,11 @@ class UnifiedWorkspaceWindow(QDialog):
 
         if not files:
             self.scan_placeholder = QLabel("当前没有可整理文件。")
-            self.scan_placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            theme = get_current_theme()
+            self.scan_placeholder.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+            self.scan_placeholder.setStyleSheet(f"font-size: 14px; color: {theme['muted_text']}; padding-top: 8px;")
             self.scan_layout.addWidget(self.scan_placeholder)
+            self.scan_layout.addStretch(1)
             self.refresh_theme()
             return
 
@@ -928,6 +1190,28 @@ class UnifiedWorkspaceWindow(QDialog):
         else:
             self.showMaximized()
 
+    def _restore_geometry_after_animated_minimize(self):
+        try:
+            if self.isMinimized() or self.isMaximized() or self.isFullScreen():
+                return
+            geo = getattr(self, "_pre_minimize_geometry", None)
+            if isinstance(geo, QRect) and geo.width() > 120 and geo.height() > 120:
+                self.setGeometry(geo)
+        except Exception:
+            logging.exception("恢复工作台窗口几何失败")
+        finally:
+            self._restore_geometry_pending = False
+
+    def changeEvent(self, event):
+        try:
+            if event.type() == QEvent.Type.WindowStateChange:
+                pending = bool(getattr(self, "_restore_geometry_pending", False))
+                if pending and not self.isMinimized():
+                    QTimer.singleShot(0, self._restore_geometry_after_animated_minimize)
+            super().changeEvent(event)
+        except Exception:
+            logging.exception("处理工作台窗口状态变化失败")
+
 
 class MainController(QObject):
     def __init__(self, app_config, runtime_config: dict, watch_dirs: list[str], target_dir: str):
@@ -937,6 +1221,10 @@ class MainController(QObject):
         self.watch_dirs = watch_dirs
         self.target_dir = target_dir
         self.ready_files = []
+        self._pending_ready_paths: set[str] = set()
+        self.ignored_paths: dict[str, float] = {}
+        self.ignored_file_ids: dict[tuple[int, int], float] = {}
+        self.ignore_ttl_seconds = 7 * 24 * 3600
         self.active_toast: Optional[ToastNotification] = None
         self.success_toast: Optional[SuccessToast] = None
         self.observer = None
@@ -973,7 +1261,13 @@ class MainController(QObject):
 
         # 应用已保存的主题
         saved_theme = cfg.get_theme(app_config)
-        ui_module._current_theme_is_dark = (saved_theme == "dark")
+        ui_module._current_theme_is_dark = _resolve_theme_dark_flag(saved_theme)
+
+        app_inst = QApplication.instance()
+        if app_inst:
+            style_hints = app_inst.styleHints()
+            if hasattr(style_hints, "colorSchemeChanged"):
+                style_hints.colorSchemeChanged.connect(self._on_system_theme_changed)
 
         self.init_tray()
 
@@ -989,6 +1283,48 @@ class MainController(QObject):
             logging.error(f"初始化 LLM Router 失败，将仅使用本地推荐: {e}")
             return None
 
+    def _on_system_theme_changed(self, *_args):
+        if cfg.get_theme(self.app_config).strip().lower() != "system":
+            return
+        ui_module._current_theme_is_dark = _resolve_theme_dark_flag("system")
+        self.update_tray_theme()
+        if self.workspace_window:
+            self.workspace_window.refresh_theme()
+
+    def _cleanup_ignored_cache(self):
+        expire_before = time.time() - self.ignore_ttl_seconds
+        self.ignored_paths = {p: ts for p, ts in self.ignored_paths.items() if ts >= expire_before}
+        self.ignored_file_ids = {fid: ts for fid, ts in self.ignored_file_ids.items() if ts >= expire_before}
+
+    def _get_file_identity(self, file_path: str) -> Optional[tuple[int, int]]:
+        try:
+            st = os.stat(file_path)
+        except Exception:
+            return None
+        if not st.st_ino:
+            return None
+        return int(st.st_dev), int(st.st_ino)
+
+    def _is_ignored_file(self, file_path: str) -> bool:
+        self._cleanup_ignored_cache()
+        norm = os.path.normcase(os.path.abspath(file_path))
+        if norm in self.ignored_paths:
+            return True
+        fid = self._get_file_identity(file_path)
+        return bool(fid and fid in self.ignored_file_ids)
+
+    def on_ignore_files(self, file_paths: list[str]):
+        now = time.time()
+        for file_path in file_paths:
+            if not file_path:
+                continue
+            norm = os.path.normcase(os.path.abspath(file_path))
+            self.ignored_paths[norm] = now
+            fid = self._get_file_identity(file_path)
+            if fid:
+                self.ignored_file_ids[fid] = now
+        logging.info(f"已标记暂不处理文件 {len(file_paths)} 个")
+
     # ────────────── 托盘 ──────────────
 
     def update_tray_theme(self):
@@ -1002,7 +1338,7 @@ class MainController(QObject):
                 font-family: "Microsoft YaHei", "Segoe UI"; font-size: 13px;
             }}
             QMenu::item {{ padding: 10px 30px 10px 20px; border-radius: 6px; background-color: transparent; }}
-            QMenu::item:selected {{ background-color: {theme['btn_bg'] if 'gradient' not in theme['btn_bg'] else '#89B4FA'}; color: #11111B; font-weight: bold; }}
+            QMenu::item:selected {{ background-color: {theme['list_select']}; color: {theme['text_color']}; font-weight: bold; }}
             QMenu::separator {{ height: 1px; background-color: {theme['border_color']}; margin: 4px 10px; }}
         """)
 
@@ -1025,27 +1361,6 @@ class MainController(QObject):
         show_all_action = QAction("🪟 打开工作台", self)
         show_all_action.triggered.connect(self.show_all_interfaces)
         self.tray_menu.addAction(show_all_action)
-
-        # 主题切换
-        self.theme_action = QAction("🌗 切换主题（浅色/深色）", self)
-        self.theme_action.triggered.connect(self.on_toggle_theme)
-        self.tray_menu.addAction(self.theme_action)
-
-        # ⚙️ 设置（Phase 2B 新增）
-        settings_action = QAction("⚙️ 工作台：设置", self)
-        settings_action.triggered.connect(lambda: self.open_workspace("settings", show_all_tabs=False))
-        self.tray_menu.addAction(settings_action)
-
-        scan_tab_action = QAction("🧭 工作台：扫描", self)
-        scan_tab_action.triggered.connect(lambda: self.open_workspace("scan", show_all_tabs=False))
-        self.tray_menu.addAction(scan_tab_action)
-
-        # 📋 历史（Phase 3A 新增）
-        history_action = QAction("📋 工作台：历史记录", self)
-        history_action.triggered.connect(lambda: self.open_workspace("history", show_all_tabs=False))
-        self.tray_menu.addAction(history_action)
-
-        self.tray_menu.addSeparator()
 
         scan_action = QAction("🔍 立即扫描默认目录", self)
         scan_action.triggered.connect(self.scan_unclassified_files)
@@ -1101,7 +1416,14 @@ class MainController(QObject):
             self.show_all_interfaces()
 
     def show_all_interfaces(self):
-        self.open_workspace("scan", show_all_tabs=True)
+        try:
+            self.open_workspace("scan", show_all_tabs=True)
+        except Exception as e:
+            logging.exception(f"打开工作台失败: {e}")
+            try:
+                self.tray_icon.showMessage("打开失败", "打开工作台时发生异常，请稍后重试")
+            except Exception:
+                pass
 
     def _consume_show_all_signal(self):
         if not os.path.exists(SHOW_ALL_SIGNAL_FILE):
@@ -1115,21 +1437,27 @@ class MainController(QObject):
     # ────────────── 设置面板（Phase 2B）──────────────
 
     def open_workspace(self, tab: str = "scan", show_all_tabs: bool = False):
-        if not self.workspace_window:
-            self.workspace_window = UnifiedWorkspaceWindow(self)
-            self.workspace_window.destroyed.connect(lambda *_args: setattr(self, "workspace_window", None))
-        if show_all_tabs:
-            self.workspace_window.open_all_tabs(tab)
-            return
-        self.workspace_window.open_tab(tab)
-
-    def open_settings(self):
-        self.open_workspace("settings")
+        try:
+            if not self.workspace_window:
+                self.workspace_window = UnifiedWorkspaceWindow(self)
+                self.workspace_window.destroyed.connect(lambda *_args: setattr(self, "workspace_window", None))
+            if show_all_tabs:
+                self.workspace_window.open_all_tabs(tab)
+                return
+            self.workspace_window.open_tab(tab)
+        except Exception:
+            logging.exception("打开工作台窗口失败")
+            # 避免持有半初始化窗口，下一次点击可重建
+            self.workspace_window = None
+            try:
+                self.tray_icon.showMessage("打开失败", "打开工作台时发生异常，请稍后重试")
+            except Exception:
+                pass
 
     def on_settings_changed(self):
         """配置保存后：重启 watchdog + 同步主题"""
         saved_theme = cfg.get_theme(self.app_config)
-        ui_module._current_theme_is_dark = (saved_theme == "dark")
+        ui_module._current_theme_is_dark = _resolve_theme_dark_flag(saved_theme)
         self.update_tray_theme()
         if self.workspace_window:
             self.workspace_window.refresh_theme()
@@ -1157,24 +1485,23 @@ class MainController(QObject):
 
     # ────────────── 主题切换 ──────────────
 
-    def on_toggle_theme(self):
-        toggle_theme()
-        new_theme_name = "dark" if ui_module._current_theme_is_dark else "light"
-        cfg.set_theme(self.app_config, new_theme_name)
+    def set_theme_mode(self, mode: str, notify: bool = True):
+        mode_value = (mode or "light").strip().lower()
+        if mode_value not in {"light", "dark", "system"}:
+            mode_value = "light"
+        cfg.set_theme(self.app_config, mode_value)
         cfg.save_config(self.app_config)
+        ui_module._current_theme_is_dark = _resolve_theme_dark_flag(mode_value)
         self.update_tray_theme()
         if self.workspace_window:
             self.workspace_window.refresh_theme()
-        self.tray_icon.showMessage("变装完毕", "全局界面样式已切换并保存！")
-
-    def open_history(self):
-        self.open_workspace("history")
-
-    def _on_settings_window_destroyed(self, win):
-        pass
-
-    def _on_history_window_destroyed(self, win):
-        pass
+        if notify:
+            label_map = {
+                "light": "浅色模式",
+                "dark": "深色模式",
+                "system": "跟随系统",
+            }
+            self.tray_icon.showMessage("主题已更新", f"当前：{label_map.get(mode_value, '浅色模式')}")
 
     def on_undo_history_records(self, records: list[dict]):
         ok, msg = self.executor.undo_operations(records)
@@ -1232,7 +1559,15 @@ class MainController(QObject):
             if self.observer:
                 stop_watcher(self.observer)
                 self.observer = None
-            self.observer = start_watcher(self.watch_dirs, self.signaler.file_ready.emit)
+            # 兼容历史配置：即使用户旧配置未包含可执行后缀，也允许监听这些常见文件类型。
+            allowed_exts = cfg.get_allowed_extensions(self.app_config) | SCAN_EXECUTABLE_EXTENSIONS
+            exclude_patterns = cfg.get_exclude_patterns(self.app_config)
+            self.observer = start_watcher(
+                self.watch_dirs,
+                self.signaler.file_ready.emit,
+                allowed_extensions=allowed_exts,
+                exclude_patterns=exclude_patterns,
+            )
             self.monitoring_enabled = True
             if hasattr(self, "monitor_action"):
                 self.monitor_action.blockSignals(True)
@@ -1267,12 +1602,19 @@ class MainController(QObject):
             self.stop_monitoring(notify=True)
 
     def on_file_arrived_in_main_thread(self, file_path: str):
+        if self._is_ignored_file(file_path):
+            logging.info(f"暂不处理命中，跳过提示: {file_path}")
+            return
         _, ext = os.path.splitext(file_path)
-        allowed_exts = cfg.get_allowed_extensions(self.app_config)
+        allowed_exts = cfg.get_allowed_extensions(self.app_config) | SCAN_EXECUTABLE_EXTENSIONS
         if ext and ext.lower() not in allowed_exts:
+            return
+        norm = os.path.normcase(os.path.abspath(file_path))
+        if norm in self._pending_ready_paths:
             return
         logging.info(f"队列收容: {file_path}")
         self.ready_files.append(file_path)
+        self._pending_ready_paths.add(norm)
         self.buffer_timer.start()
 
     def show_toast(self):
@@ -1280,27 +1622,39 @@ class MainController(QObject):
             return
         files = self.ready_files.copy()
         self.ready_files.clear()
-
-        # 多文件实时捕获时进入扫描页，支持逐个勾选与按推荐分发
-        if len(files) >= 2:
-            self.open_workspace("scan")
-            if self.workspace_window:
-                self.workspace_window.refresh_scan_tab(files, "实时批量捕获")
-                self.workspace_window.open_tab("scan")
-            self.tray_icon.showMessage("检测到批量文件", f"共 {len(files)} 个，已进入批量分发模式")
-            return
+        self._pending_ready_paths.clear()
 
         if self.active_toast:
-            self.active_toast.close()
+            try:
+                self.active_toast.close()
+            except Exception:
+                pass
+            self.active_toast = None
 
         rec_path, rec_name, _ = self.executor.get_recommendation_with_confidence(files[0])
-        toast = ToastNotification(files, rec_name, rec_path)
+        toast_auto_close = cfg.get_toast_auto_close_seconds(self.app_config)
+        toast = ToastNotification(files, rec_name, rec_path, auto_close_seconds=toast_auto_close)
         self.active_toast = toast
+        toast.destroyed.connect(lambda *_: setattr(self, "active_toast", None))
         toast.sig_move_to_rec.connect(self.on_perform_move)
         toast.sig_move_to_new.connect(self.on_perform_new_folder)
         toast.sig_delete.connect(self.on_delete_files)
+        toast.sig_batch_dispatch.connect(self.on_batch_dispatch_from_toast)
+        toast.sig_ignore.connect(
+            lambda captured=list(files): self.on_ignore_files(captured),
+            Qt.ConnectionType.QueuedConnection,
+        )
         toast.sig_llm_request.connect(lambda file_path, t=toast: self._request_llm_recommendation_async(file_path, t))
         toast.show()
+
+    def on_batch_dispatch_from_toast(self, files: list[str]):
+        if not files:
+            return
+        self.open_workspace("scan")
+        if self.workspace_window:
+            self.workspace_window.refresh_scan_tab(files, "实时批量捕获")
+            self.workspace_window.open_tab("scan")
+        self.tray_icon.showMessage("检测到批量文件", f"共 {len(files)} 个，已进入批量分发模式")
 
     def on_process_scanned_by_recommendation(self, files: list[str]):
         if not files:
@@ -1323,12 +1677,6 @@ class MainController(QObject):
             self.tray_icon.showMessage("扩展名归类完成", f"已按扩展名归类 {moved_total} 个文件")
         else:
             self.tray_icon.showMessage("处理失败", "未成功按扩展名归类，文件可能已不存在或被占用")
-
-    def on_llm_request_from_toast(self, file_path: str):
-        toast = self.active_toast
-        if not toast:
-            return
-        self._request_llm_recommendation_async(file_path, toast)
 
     def _request_llm_recommendation_async(self, file_path: str, toast: ToastNotification):
         if not self.llm_router:
@@ -1560,9 +1908,6 @@ class MainController(QObject):
 #  程序入口
 # ════════════════════════════════════
 if __name__ == "__main__":
-    if ensure_installed_executable():
-        sys.exit(0)
-
     if not acquire_single_instance_lock():
         logging.info("检测到 Autosorter 已在运行，本次启动将退出")
         try:
@@ -1574,6 +1919,7 @@ if __name__ == "__main__":
 
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
+
     app_icon = resource_path("app.ico")
     if os.path.exists(app_icon):
         app.setWindowIcon(QIcon(app_icon))
@@ -1588,6 +1934,9 @@ if __name__ == "__main__":
     app_config = cfg.load_config()
     kf = get_user_known_folders()
     runtime_config, did_onboarding = ensure_runtime_onboarding(kf)
+
+    if ensure_installed_executable(runtime_config):
+        sys.exit(0)
 
     # 运行时配置中的监听目录优先
     runtime_watch_dirs = runtime_config.get("watch_dirs", []) if isinstance(runtime_config, dict) else []

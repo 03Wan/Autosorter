@@ -48,6 +48,7 @@ DEFAULT_CONFIG = {
     },
     "behavior": {
         "buffer_interval_ms": "1200",
+        "toast_auto_close_seconds": "5",
         "dnd_on_startup": "false",
         "first_run": "true"
     }
@@ -110,13 +111,19 @@ def set_target_dir(config: configparser.ConfigParser, path: str):
 
 
 def get_theme(config: configparser.ConfigParser) -> str:
-    return config.get("ui", "theme", fallback="light")
+    value = config.get("ui", "theme", fallback="light").strip().lower()
+    if value not in {"light", "dark", "system"}:
+        return "light"
+    return value
 
 
 def set_theme(config: configparser.ConfigParser, theme: str):
     if not config.has_section("ui"):
         config.add_section("ui")
-    config.set("ui", "theme", theme)
+    value = (theme or "light").strip().lower()
+    if value not in {"light", "dark", "system"}:
+        value = "light"
+    config.set("ui", "theme", value)
 
 
 def get_buffer_ms(config: configparser.ConfigParser) -> int:
@@ -127,6 +134,18 @@ def set_buffer_ms(config: configparser.ConfigParser, ms: int):
     if not config.has_section("behavior"):
         config.add_section("behavior")
     config.set("behavior", "buffer_interval_ms", str(ms))
+
+
+def get_toast_auto_close_seconds(config: configparser.ConfigParser) -> int:
+    val = config.getint("behavior", "toast_auto_close_seconds", fallback=5)
+    return max(1, min(60, val))
+
+
+def set_toast_auto_close_seconds(config: configparser.ConfigParser, seconds: int):
+    if not config.has_section("behavior"):
+        config.add_section("behavior")
+    value = max(1, min(60, int(seconds)))
+    config.set("behavior", "toast_auto_close_seconds", str(value))
 
 
 def get_exclude_patterns(config: configparser.ConfigParser) -> list[str]:

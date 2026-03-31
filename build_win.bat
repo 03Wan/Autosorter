@@ -20,19 +20,18 @@ if errorlevel 1 (
     exit /b 1
 )
 
-echo [Step 4] Packaging into a single clean EXE...
+echo [Step 4] Packaging into single EXE mode...
 pyinstaller --noconfirm --noconsole --onefile --clean --name "Autosorter" --icon "%~dp0app.ico" --add-data "%~dp0app.ico;." main.py
 
-echo [Step 5] Moving EXE to project root...
+echo [Step 5] Verifying dist output...
 if exist "dist\Autosorter.exe" (
-    move /y "dist\Autosorter.exe" ".\Autosorter.exe"
     echo.
     echo ===================================================
-    echo  Build DONE! Autosorter.exe is ready in root dir.
-    echo  Users can now directly double-click it to launch.
+    echo  Build DONE! dist\Autosorter.exe is ready.
+    echo  First launch will show onboarding and install path selection.
     echo ===================================================
 ) else (
-    echo ERROR: Build failed. Check output above.
+    echo ERROR: Build failed or output EXE missing. Check output above.
 )
 
 pause

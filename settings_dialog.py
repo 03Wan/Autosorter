@@ -4,26 +4,46 @@ import json
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QWidget, QListWidget, QListWidgetItem, QLineEdit, QFrame,
-    QSpinBox, QComboBox, QFileDialog, QMessageBox, QAbstractItemView,
-    QScrollArea
+    QSpinBox, QComboBox, QFileDialog, QAbstractItemView,
+    QScrollArea, QSizePolicy
 )
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QGuiApplication, QIcon
 from PyQt6.QtCore import QPoint
 
 import config as cfg
-from ui import get_current_theme, get_app_icon_path, FONT_TITLE, FONT_SUBTITLE, BUTTON_HEIGHT, animate_minimize
+from ui import get_current_theme, get_app_icon_path, FONT_TITLE, FONT_SUBTITLE, BUTTON_HEIGHT, themed_warning
 
 
 def _runtime_base_dir() -> str:
     if getattr(sys, "frozen", False):
-        return cfg.get_app_data_dir()
+        # 与 main.py 保持一致：打包后运行配置写入 exe 同目录。
+        return os.path.dirname(os.path.abspath(sys.executable))
     return os.path.dirname(os.path.abspath(__file__))
 
 
 RUNTIME_CONFIG_FILE = os.path.join(_runtime_base_dir(), "config.json")
 USER_INIT_MARKER_FILE = os.path.join(_runtime_base_dir(), ".autosorter_user_initialized")
 PROVIDERS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config", "llm_providers.json")
+
+
+def _resolve_providers_file() -> str:
+    """优先读取运行目录的 providers 配置，找不到再回退源码目录。"""
+    candidates = []
+    runtime_base = _runtime_base_dir()
+    candidates.append(os.path.join(runtime_base, "config", "llm_providers.json"))
+    candidates.append(PROVIDERS_FILE)
+
+    # 去重并返回首个存在文件
+    seen = set()
+    for p in candidates:
+        ap = os.path.abspath(p)
+        if ap in seen:
+            continue
+        seen.add(ap)
+        if os.path.exists(ap):
+            return ap
+    return PROVIDERS_FILE
 
 
 def _load_runtime_config() -> dict:
@@ -42,7 +62,7 @@ def _save_runtime_config(data: dict):
         with open(RUNTIME_CONFIG_FILE, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
     except Exception as e:
-        QMessageBox.warning(None, "保存失败", f"保存 config.json 失败: {e}")
+        themed_warning(None, "保存失败", f"保存 config.json 失败: {e}")
 
 
 def _mark_user_initialized():
@@ -55,7 +75,8 @@ def _mark_user_initialized():
 
 def _load_providers() -> list[dict]:
     try:
-        with open(PROVIDERS_FILE, "r", encoding="utf-8") as f:
+        providers_file = _resolve_providers_file()
+        with open(providers_file, "r", encoding="utf-8") as f:
             data = json.load(f)
             providers = data.get("providers", [])
             return providers if isinstance(providers, list) else []
@@ -274,6 +295,24 @@ class SettingsDialog(QDialog):
         self._embedded_mode = embedded
         if hasattr(self, "header_bar"):
             self.header_bar.setVisible(not embedded)
+        if embedded:
+            # 作为工作台内嵌页时允许随父容器收缩，避免底部按钮被裁切。
+            self.setMinimumSize(0, 0)
+            self.setMaximumSize(16777215, 16777215)
+            self.resize(920, 640)
+            if hasattr(self, "bottom_bar"):
+                self.bottom_bar.setFixedHeight(64)
+            if hasattr(self, "btn_cancel"):
+                self.btn_cancel.setVisible(False)
+            if hasattr(self, "btn_save"):
+                self.btn_save.setMinimumSize(126, 38)
+        else:
+            self.setMaximumSize(16777215, 16777215)
+            self.setMinimumSize(680, 620)
+            if hasattr(self, "bottom_bar"):
+                self.bottom_bar.setFixedHeight(74)
+            if hasattr(self, "btn_cancel"):
+                self.btn_cancel.setVisible(True)
 
     def refresh_theme(self):
         self.setStyleSheet(_settings_stylesheet(get_current_theme()))
@@ -290,6 +329,7 @@ class SettingsDialog(QDialog):
         )
         self.resize(760, 700)
         self.setMinimumSize(680, 620)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
         theme = get_current_theme()
         self.setStyleSheet(_settings_stylesheet(theme))
@@ -327,7 +367,7 @@ class SettingsDialog(QDialog):
         self.btn_min.setFixedSize(40, 34)
         self.btn_max.setFixedSize(40, 34)
         self.btn_close.setFixedSize(40, 34)
-        self.btn_min.clicked.connect(lambda: animate_minimize(self))
+        self.btn_min.clicked.connect(self.showMinimized)
         self.btn_max.clicked.connect(self._toggle_max_restore)
         self.btn_close.clicked.connect(self.close)
         hl.addWidget(self.btn_min)
@@ -393,19 +433,18 @@ class SettingsDialog(QDialog):
         row.addStretch()
         layout.addLayout(row)
 
-        # ---- 主题 ----
-        row2 = QHBoxLayout()
-        self.lbl_theme = QLabel("界面主题：")
-        self.lbl_theme.setObjectName("settingsBodyLabel")
-        self.combo_theme = QComboBox()
-        self.combo_theme.addItems(["浅色模式", "深色模式"])
-        cur_theme = cfg.get_theme(self.app_config)
-        self.combo_theme.setCurrentIndex(0 if cur_theme == "light" else 1)
-        self.combo_theme.setFixedWidth(200)
-        row2.addWidget(self.lbl_theme)
-        row2.addWidget(self.combo_theme)
-        row2.addStretch()
-        layout.addLayout(row2)
+        row_auto_close = QHBoxLayout()
+        self.lbl_toast_auto_close = QLabel("实时弹窗自动关闭（秒）：")
+        self.lbl_toast_auto_close.setObjectName("settingsBodyLabel")
+        self.spin_toast_auto_close = QSpinBox()
+        self.spin_toast_auto_close.setRange(1, 60)
+        self.spin_toast_auto_close.setSingleStep(1)
+        self.spin_toast_auto_close.setValue(cfg.get_toast_auto_close_seconds(self.app_config))
+        self.spin_toast_auto_close.setFixedWidth(126)
+        row_auto_close.addWidget(self.lbl_toast_auto_close)
+        row_auto_close.addWidget(self.spin_toast_auto_close)
+        row_auto_close.addStretch()
+        layout.addLayout(row_auto_close)
 
         # ---- LLM Provider & API Key ----
         self.lbl_llm = QLabel("LLM 配置")
@@ -442,34 +481,36 @@ class SettingsDialog(QDialog):
 
         layout.addStretch()
 
-        content_scroll = QScrollArea()
-        content_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        content_scroll.setWidgetResizable(True)
-        content_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        content_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        content_scroll.setWidget(content)
-        root_layout.addWidget(content_scroll, stretch=1)
+        self.content_scroll = QScrollArea()
+        self.content_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.content_scroll.setWidgetResizable(True)
+        self.content_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.content_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.content_scroll.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.content_scroll.setMinimumHeight(0)
+        self.content_scroll.setWidget(content)
+        root_layout.addWidget(self.content_scroll, stretch=1)
 
         # ---- 底部按钮 ----
-        bottom = QWidget()
-        bottom.setObjectName("bottomBar")
-        bottom.setFixedHeight(74)
-        bl = QHBoxLayout(bottom)
+        self.bottom_bar = QWidget()
+        self.bottom_bar.setObjectName("bottomBar")
+        self.bottom_bar.setFixedHeight(74)
+        bl = QHBoxLayout(self.bottom_bar)
         bl.setContentsMargins(24, 10, 24, 10)
         bl.addStretch()
-        btn_cancel = QPushButton("取消")
-        btn_cancel.setObjectName("btnBottomSecondary")
-        btn_cancel.setMinimumSize(112, 36)
-        btn_cancel.setMaximumHeight(36)
-        btn_cancel.clicked.connect(self.reject)
-        btn_save = QPushButton("保存设置")
-        btn_save.setObjectName("btnBottomPrimary")
-        btn_save.setMinimumSize(112, 36)
-        btn_save.setMaximumHeight(36)
-        btn_save.clicked.connect(self.save)
-        bl.addWidget(btn_cancel)
-        bl.addWidget(btn_save)
-        root_layout.addWidget(bottom)
+        self.btn_cancel = QPushButton("取消")
+        self.btn_cancel.setObjectName("btnBottomSecondary")
+        self.btn_cancel.setMinimumSize(112, 36)
+        self.btn_cancel.setMaximumHeight(36)
+        self.btn_cancel.clicked.connect(self.reject)
+        self.btn_save = QPushButton("保存设置")
+        self.btn_save.setObjectName("btnBottomPrimary")
+        self.btn_save.setMinimumSize(112, 36)
+        self.btn_save.setMaximumHeight(36)
+        self.btn_save.clicked.connect(self.save)
+        bl.addWidget(self.btn_cancel)
+        bl.addWidget(self.btn_save)
+        root_layout.addWidget(self.bottom_bar)
         outer.addWidget(root_card)
 
     def add_dir(self):
@@ -491,16 +532,47 @@ class SettingsDialog(QDialog):
             self.list_dirs.takeItem(self.list_dirs.row(item))
 
     def save(self):
-        dirs = [self.list_dirs.item(i).text() for i in range(self.list_dirs.count())]
+        raw_dirs = [self.list_dirs.item(i).text() for i in range(self.list_dirs.count())]
+        dirs: list[str] = []
+        seen = set()
+        for d in raw_dirs:
+            norm = os.path.abspath((d or "").strip())
+            if not norm:
+                continue
+            key = os.path.normcase(norm)
+            if key in seen:
+                continue
+            seen.add(key)
+            dirs.append(norm)
+
+        if not dirs:
+            themed_warning(self, "保存失败", "请至少保留一个监控目录")
+            return
+
+        for d in dirs:
+            try:
+                os.makedirs(d, exist_ok=True)
+            except Exception as e:
+                themed_warning(self, "保存失败", f"目录不可用或无法创建:\n{d}\n\n错误: {e}")
+                return
+
         cfg.set_watch_dirs(self.app_config, dirs)
 
-        patterns = [p.strip() for p in self.edit_exclude.text().split(",") if p.strip()]
+        patterns = []
+        seen_pattern = set()
+        for p in self.edit_exclude.text().split(","):
+            x = p.strip()
+            if not x:
+                continue
+            k = x.lower()
+            if k in seen_pattern:
+                continue
+            seen_pattern.add(k)
+            patterns.append(x)
         cfg.set_exclude_patterns(self.app_config, patterns)
 
         cfg.set_buffer_ms(self.app_config, self.spin_buf.value())
-
-        theme_val = "light" if self.combo_theme.currentIndex() == 0 else "dark"
-        cfg.set_theme(self.app_config, theme_val)
+        cfg.set_toast_auto_close_seconds(self.app_config, self.spin_toast_auto_close.value())
 
         # 同步写入 config.json（用于 LLM 初始化）
         runtime = self.runtime_config if isinstance(self.runtime_config, dict) else {}
@@ -515,10 +587,14 @@ class SettingsDialog(QDialog):
         runtime["onboarding_done"] = True
         runtime["initialized_by_user"] = True
         _save_runtime_config(runtime)
+        self.runtime_config = runtime
         _mark_user_initialized()
 
         cfg.save_config(self.app_config)
         self.sig_settings_changed.emit()
+        if self._embedded_mode:
+            # 嵌入式设置页不关闭对话框，避免标签页出现空白。
+            return
         self.accept()
 
     def _center(self):

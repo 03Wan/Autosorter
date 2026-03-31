@@ -1,14 +1,22 @@
 import os
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QWidget, QFrame, QTableWidget, QTableWidgetItem, QHeaderView,
+    QFrame, QTableWidget, QTableWidgetItem, QHeaderView,
     QLineEdit, QComboBox, QMessageBox,
     QAbstractItemView
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QPoint
 from PyQt6.QtGui import QGuiApplication, QIcon
 
-from ui import get_current_theme, apply_theme, get_app_icon_path, FONT_TITLE, FONT_SUBTITLE, BUTTON_HEIGHT, animate_minimize
+from ui import (
+    get_current_theme,
+    get_app_icon_path,
+    FONT_TITLE,
+    FONT_SUBTITLE,
+    BUTTON_HEIGHT,
+    themed_information,
+    themed_question,
+)
 
 def _history_stylesheet(theme: dict) -> str:
     return f"""
@@ -35,12 +43,12 @@ def _history_stylesheet(theme: dict) -> str:
             gridline-color: {theme['border_color']};
             border: 1px solid {theme['border_color']};
             border-radius: 8px;
-            font-size: {FONT_SUBTITLE}px;
+            font-size: {FONT_SUBTITLE + 1}px;
             color: {theme['text_color']};
             outline: none;
         }}
         QTableWidget::item {{
-            padding: 8px;
+            padding: 10px;
             border-bottom: 1px solid {theme['border_color']};
         }}
         QTableWidget::item:selected {{
@@ -50,10 +58,11 @@ def _history_stylesheet(theme: dict) -> str:
         QHeaderView::section {{
             background-color: {theme['list_hover']};
             color: {theme['text_color']};
-            padding: 8px;
+            padding: 10px;
             border: none;
             border-right: 1px solid {theme['border_color']};
             font-weight: bold;
+            font-size: {FONT_SUBTITLE}px;
         }}
         QLineEdit, QComboBox {{
             background-color: {theme['list_bg']};
@@ -93,6 +102,15 @@ def _history_stylesheet(theme: dict) -> str:
             background-color: {theme['btn_cancel_bg']};
             color: {theme['btn_cancel_txt']};
             border: 1px solid {theme['border_color']};
+        }}
+        QPushButton#btnRefreshCompact {{
+            min-height: 34px;
+            max-height: 34px;
+            min-width: 78px;
+            max-width: 78px;
+            border-radius: 9px;
+            padding: 0 10px;
+            font-size: 13px;
         }}
         QPushButton#windowBtn {{
             background-color: {theme['btn_bg']};
@@ -146,6 +164,11 @@ class HistoryDialog(QDialog):
 
     def set_embedded_mode(self, embedded: bool):
         self._embedded_mode = embedded
+        for btn_name in ("btn_min", "btn_max", "btn_close_win", "btn_close"):
+            btn = getattr(self, btn_name, None)
+            if btn:
+                # 嵌入到工作台标签页时隐藏窗口级控制按钮。
+                btn.setVisible(not embedded)
 
     def refresh_theme(self):
         theme = get_current_theme()
@@ -203,7 +226,7 @@ class HistoryDialog(QDialog):
         self.btn_min.setFixedSize(40, 34)
         self.btn_max.setFixedSize(40, 34)
         self.btn_close_win.setFixedSize(40, 34)
-        self.btn_min.clicked.connect(lambda: animate_minimize(self))
+        self.btn_min.clicked.connect(self.showMinimized)
         self.btn_max.clicked.connect(self._toggle_max_restore)
         self.btn_close_win.clicked.connect(self.close)
         header_bar.addWidget(self.btn_min)
@@ -219,9 +242,14 @@ class HistoryDialog(QDialog):
         hl.addWidget(title)
         hl.addStretch()
         self.btn_refresh = QPushButton("刷新")
-        self.btn_refresh.setFixedWidth(96)
+        self.btn_refresh.setObjectName("btnRefreshCompact")
+        self.btn_refresh.setFixedSize(78, 34)
         self.btn_refresh.clicked.connect(self.refresh_data)
         hl.addWidget(self.btn_refresh)
+        self.lbl_count = QLabel("显示 0 / 0")
+        self.lbl_count.setObjectName("countHint")
+        self.lbl_count.setStyleSheet(f"font-size: {FONT_SUBTITLE}px; color: {theme['muted_text']};")
+        hl.addWidget(self.lbl_count)
         body.addLayout(hl)
 
         # Filter
@@ -252,6 +280,7 @@ class HistoryDialog(QDialog):
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setShowGrid(False)
         self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setDefaultSectionSize(42)
         
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
@@ -295,27 +324,32 @@ class HistoryDialog(QDialog):
             history = [
                 h
                 for h in history
-                if keyword in (h.get("old_path") or "").lower()
+                if keyword in os.path.basename(h.get("old_path") or "").lower()
+                or keyword in os.path.basename(h.get("new_path") or "").lower()
+                or keyword in (h.get("old_path") or "").lower()
                 or keyword in (h.get("new_path") or "").lower()
                 or keyword in (h.get("ts") or "").lower()
+                or keyword in (h.get("op_type") or "").lower()
             ]
 
         self.table.setRowCount(len(history))
 
         for i, row in enumerate(history):
             # 时间
-            t_item = QTableWidgetItem(row['ts'])
+            t_item = QTableWidgetItem(row.get('ts') or "-")
             t_item.setData(Qt.ItemDataRole.UserRole, row)
             self.table.setItem(i, 0, t_item)
             
             # 原始
-            old_item = QTableWidgetItem(os.path.basename(row['old_path']))
-            old_item.setToolTip(row['old_path'])
+            old_path = row.get('old_path') or ""
+            old_item = QTableWidgetItem(os.path.basename(old_path) or "-")
+            old_item.setToolTip(old_path)
             self.table.setItem(i, 1, old_item)
             
             # 目标
-            new_item = QTableWidgetItem(os.path.basename(row['new_path']))
-            new_item.setToolTip(row['new_path'])
+            new_path = row.get('new_path') or ""
+            new_item = QTableWidgetItem(os.path.basename(new_path) or "-")
+            new_item.setToolTip(new_path)
             self.table.setItem(i, 2, new_item)
             
             # 类型映射
@@ -326,10 +360,14 @@ class HistoryDialog(QDialog):
                 'delete': '🗑️ 删除',
                 'undo': '⏪ 撤销'
             }
-            type_text = op_map.get(row['op_type'], row['op_type'])
+            raw_type = (row.get('op_type') or "").lower()
+            type_text = op_map.get(raw_type, raw_type or "-")
             type_item = QTableWidgetItem(type_text)
             type_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.table.setItem(i, 3, type_item)
+
+        if hasattr(self, "lbl_count"):
+            self.lbl_count.setText(f"显示 {len(history)} / {len(self._all_history)}")
 
     def _selected_records(self) -> list[dict]:
         rows = sorted({idx.row() for idx in self.table.selectionModel().selectedRows()})
@@ -357,7 +395,7 @@ class HistoryDialog(QDialog):
     def undo_selected(self):
         records = self._selected_records()
         if not records:
-            QMessageBox.information(None, "提示", "请先选中至少一条记录")
+            themed_information(self, "提示", "请先选中至少一条记录")
             return
         undoable = [
             r for r in records
@@ -365,14 +403,17 @@ class HistoryDialog(QDialog):
             or (r.get("op_type") or "").lower() == "delete"
         ]
         if not undoable:
-            QMessageBox.information(None, "不可撤销", "当前选中记录不支持撤销（例如撤销记录本身）")
+            themed_information(self, "不可撤销", "当前选中记录不支持撤销（例如撤销记录本身）")
+            return
+        reply = themed_question(self, "确认撤销", f"确认撤销选中的 {len(undoable)} 条记录吗？")
+        if reply != QMessageBox.StandardButton.Yes:
             return
         self.sig_undo_records.emit(undoable)
 
     def undo_filtered(self):
         records = self._filtered_records()
         if not records:
-            QMessageBox.information(None, "提示", "当前筛选结果为空")
+            themed_information(self, "提示", "当前筛选结果为空")
             return
         undoable = [
             r for r in records
@@ -380,7 +421,10 @@ class HistoryDialog(QDialog):
             or (r.get("op_type") or "").lower() == "delete"
         ]
         if not undoable:
-            QMessageBox.information(None, "不可撤销", "当前筛选结果不包含可撤销记录")
+            themed_information(self, "不可撤销", "当前筛选结果不包含可撤销记录")
+            return
+        reply = themed_question(self, "确认撤销", f"确认撤销当前筛选结果中的 {len(undoable)} 条记录吗？")
+        if reply != QMessageBox.StandardButton.Yes:
             return
         self.sig_undo_records.emit(undoable)
 

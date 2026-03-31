@@ -3,6 +3,7 @@ import os
 import shutil
 import subprocess
 import base64
+from glob import glob
 from dataclasses import dataclass
 from send2trash import send2trash
 
@@ -99,6 +100,21 @@ class FileExecutor:
         self.history: list[ActionRecord] = []
         self.db = HabitDatabase()
 
+    def _unique_existing_paths(self, paths: list[str]) -> list[str]:
+        """对输入路径去重并过滤不存在项，避免批处理中重复处理同一文件。"""
+        seen = set()
+        result: list[str] = []
+        for raw in paths:
+            if not raw:
+                continue
+            norm = os.path.normcase(os.path.abspath(raw))
+            if norm in seen:
+                continue
+            seen.add(norm)
+            if os.path.exists(raw):
+                result.append(raw)
+        return result
+
     def get_recommendation(self, file_path: str) -> tuple[str, str]:
         """
         本地推荐：优先历史习惯，其次兜底分类。
@@ -180,15 +196,25 @@ class FileExecutor:
         return target_path
 
     def _check_and_add_git(self, file_path: str, target_dir: str):
-        """若目标目录是 Git 仓库，尝试自动 git add。"""
-        git_dir = os.path.join(target_dir, ".git")
-        if not os.path.isdir(git_dir):
+        """若目标目录位于 Git 仓库内，尝试自动 git add。"""
+        def _find_repo_root(start_dir: str) -> str:
+            cur = os.path.abspath(start_dir)
+            while True:
+                if os.path.isdir(os.path.join(cur, ".git")):
+                    return cur
+                parent = os.path.dirname(cur)
+                if parent == cur:
+                    return ""
+                cur = parent
+
+        repo_root = _find_repo_root(target_dir)
+        if not repo_root:
             return
 
         try:
             subprocess.run(
                 ["git", "add", file_path],
-                cwd=target_dir,
+                cwd=repo_root,
                 capture_output=True,
                 text=True,
                 check=True,
@@ -304,16 +330,93 @@ if ($ok -or (Test-Path $target)) {{ Write-Output 'OK' }} else {{ Write-Output 'M
                 check=False,
             )
             restored = os.path.exists(original_path) or ("OK" in (result.stdout or ""))
-            if not restored:
-                logging.error(
-                    "回收站恢复未命中: path=%s, stdout=%s, stderr=%s",
-                    original_path,
-                    (result.stdout or "").strip(),
-                    (result.stderr or "").strip(),
-                )
-            return restored
+            if restored:
+                return True
+            # 兜底：在某些系统上 COM Verb/本地化会导致还原动作失效，改走文件系统元数据恢复。
+            fallback_restored = self._restore_from_recycle_bin_filesystem(original_path)
+            if fallback_restored:
+                logging.info("回收站恢复已走兜底路径: %s", original_path)
+                return True
+            logging.error(
+                "回收站恢复未命中: path=%s, stdout=%s, stderr=%s",
+                original_path,
+                (result.stdout or "").strip(),
+                (result.stderr or "").strip(),
+            )
+            return False
         except Exception as exc:
             logging.error(f"从回收站恢复失败: {original_path}, err={exc}")
+            return self._restore_from_recycle_bin_filesystem(original_path)
+
+    def _normalize_path(self, path: str) -> str:
+        return os.path.normcase(os.path.normpath(path or "")).rstrip("\\")
+
+    def _parse_recycle_info_original_path(self, info_path: str) -> str:
+        """解析 Windows 回收站 $I 元数据里的原始路径。"""
+        try:
+            with open(info_path, "rb") as f:
+                data = f.read()
+            if len(data) < 32:
+                return ""
+
+            # Win7+ $I 文件:
+            # [8B version][8B size][8B delete_time][4B path_len][UTF-16LE path]\0
+            version = int.from_bytes(data[0:8], "little", signed=False)
+            path_offset = 28 if version == 2 else 24
+            raw = data[path_offset:]
+            text = raw.decode("utf-16-le", errors="ignore").split("\x00", 1)[0].strip()
+            if not text:
+                return ""
+            if len(text) >= 2 and text[1] == ":":
+                drive = text[0].upper()
+                text = drive + text[1:]
+            return text
+        except Exception:
+            return ""
+
+    def _restore_from_recycle_bin_filesystem(self, original_path: str) -> bool:
+        """文件系统兜底恢复：扫描 $Recycle.Bin 并按 $I 元数据定位目标。"""
+        if os.name != "nt":
+            return False
+
+        target_norm = self._normalize_path(os.path.abspath(original_path))
+
+        try:
+            if len(target_norm) < 2 or target_norm[1] != ":":
+                return False
+
+            drive_root = target_norm[:2] + "\\"
+            recycle_root = os.path.join(drive_root, "$Recycle.Bin")
+            if not os.path.isdir(recycle_root):
+                return False
+
+            info_candidates = glob(os.path.join(recycle_root, "*", "$I*"))
+            for info_path in info_candidates:
+                old_path = self._parse_recycle_info_original_path(info_path)
+                if not old_path:
+                    continue
+                if self._normalize_path(old_path) != target_norm:
+                    continue
+
+                suffix = os.path.basename(info_path)[2:]
+                data_path = os.path.join(os.path.dirname(info_path), "$R" + suffix)
+                if not os.path.exists(data_path):
+                    continue
+
+                os.makedirs(os.path.dirname(original_path), exist_ok=True)
+                if os.path.exists(original_path):
+                    return True
+
+                shutil.move(data_path, original_path)
+                try:
+                    os.remove(info_path)
+                except Exception:
+                    pass
+                return os.path.exists(original_path)
+
+            return False
+        except Exception as exc:
+            logging.error(f"文件系统兜底恢复失败: {original_path}, err={exc}")
             return False
 
     def move_files(self, file_paths: list[str], target_dir: str, action_type: str = "move") -> bool:
@@ -332,14 +435,17 @@ if ($ok -or (Test-Path $target)) {{ Write-Output 'OK' }} else {{ Write-Output 'M
                 return False
 
         moved_pairs: list[tuple[str, str]] = []
+        target_dir_abs = os.path.abspath(target_dir)
 
-        for src_path in file_paths:
+        for src_path in self._unique_existing_paths(file_paths):
             try:
-                if not src_path or not os.path.exists(src_path):
-                    continue
-
                 file_name = os.path.basename(src_path)
                 safe_target_path = self._get_safe_target_path(target_dir, file_name)
+
+                # 防御：源和目标同路径时跳过，避免 shutil.move 抛错。
+                if os.path.normcase(os.path.abspath(src_path)) == os.path.normcase(os.path.abspath(safe_target_path)):
+                    logging.info(f"源目标同路径，跳过: {src_path}")
+                    continue
 
                 shutil.move(src_path, safe_target_path)
                 moved_pairs.append((src_path, safe_target_path))
@@ -350,7 +456,7 @@ if ($ok -or (Test-Path $target)) {{ Write-Output 'OK' }} else {{ Write-Output 'M
                 except Exception as pool_exc:
                     logging.error(f"登记已处理池失败（不影响主流程）: {safe_target_path}, err={pool_exc}")
 
-                self.db.record_habit(src_path, target_dir)
+                self.db.record_habit(src_path, target_dir_abs)
                 self.db.record_operation(src_path, safe_target_path, action_type)
             except Exception as exc:
                 logging.error(f"移动失败: {src_path}, err={exc}")
@@ -359,17 +465,15 @@ if ($ok -or (Test-Path $target)) {{ Write-Output 'OK' }} else {{ Write-Output 'M
             return False
 
         self._push_history(ActionRecord(action_type=action_type, items=moved_pairs))
-        self._check_and_add_git(moved_pairs[0][1], target_dir)
+        self._check_and_add_git(moved_pairs[0][1], target_dir_abs)
         return True
 
     def delete_files_to_trash(self, file_paths: list[str]) -> int:
         """一键删除：直接移入系统回收站。"""
         deleted_pairs: list[tuple[str, str]] = []
 
-        for path in file_paths:
+        for path in self._unique_existing_paths(file_paths):
             try:
-                if not path or not os.path.exists(path):
-                    continue
                 send2trash(path)
                 marker = "RECYCLE_BIN"
                 self.db.record_operation(path, marker, "delete")
@@ -495,8 +599,10 @@ if ($ok -or (Test-Path $target)) {{ Write-Output 'OK' }} else {{ Write-Output 'M
 
             try:
                 original_dir = os.path.dirname(old_path)
-                if original_dir:
-                    os.makedirs(original_dir, exist_ok=True)
+                if not original_dir:
+                    # 兜底：历史数据若缺少目录信息，回落到当前归档根目录。
+                    original_dir = self.base_target_dir
+                os.makedirs(original_dir, exist_ok=True)
 
                 original_name = os.path.basename(old_path)
                 safe_revert_path = self._get_safe_target_path(original_dir, original_name)
