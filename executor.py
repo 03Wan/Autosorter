@@ -3,6 +3,7 @@ import os
 import shutil
 import subprocess
 import base64
+import datetime
 from glob import glob
 from dataclasses import dataclass
 from send2trash import send2trash
@@ -150,12 +151,21 @@ class FileExecutor:
         is_weak = top_hit < 2 or confidence < 0.6
         return rec_path, rec_name, is_weak
 
-    def get_extension_target_dir(self, file_path: str) -> tuple[str, str]:
-        """按文件扩展名返回归档目录（扫描批量场景专用）。"""
+    def get_extension_target_dir(self, file_path: str, base_dir: str | None = None) -> tuple[str, str]:
+        """按文件扩展名 + 年月返回归档目录（扫描批量场景专用）。"""
         _, ext = os.path.splitext(file_path or "")
         ext_name = ext[1:].upper() if ext else "无后缀"
-        folder_name = os.path.join("按扩展名", ext_name)
-        return os.path.join(self.base_target_dir, folder_name), folder_name
+
+        try:
+            ts = os.path.getmtime(file_path)
+            dt = datetime.datetime.fromtimestamp(ts)
+        except Exception:
+            dt = datetime.datetime.now()
+
+        month_folder = f"{dt.year}年{dt.month}月"
+        folder_name = os.path.join("扩展名分类", ext_name, month_folder)
+        root_dir = base_dir or self.base_target_dir
+        return os.path.join(root_dir, folder_name), folder_name
 
     def get_llm_folder_candidates(self) -> list[str]:
         """为 LLM 提供用户常用文件夹名候选。"""

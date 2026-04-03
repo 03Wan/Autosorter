@@ -1,242 +1,229 @@
-# Autosorter
+﻿# Autosorter
 
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Python](https://img.shields.io/badge/python-3.8%2B-green.svg)
 ![UI](https://img.shields.io/badge/UI-PyQt6-orange.svg)
 
-Autosorter 是一款桌面文件整理助手，核心目标是让「新文件到达」这件事变得可感知、可决策、可回滚。它通过目录监听、规则归类、可选 LLM 推荐和历史撤销机制，帮助你在不中断主工作流的前提下保持文件系统整洁。
+当前版本：v1.5.0
 
-当前版本：`v1.4.0`（见 `main.py` 中 `APP_VERSION`）
+Autosorter 是一款跨平台桌面文件整理助手，面向 Windows、macOS 和 Linux。
+它的目标不是“替你手动整理一次”，而是持续把文件流转变成一个可监控、可推荐、可撤销、可回滚的工作流。
+程序会在后台监听新文件，给出归类建议，你可以一键处理，也可以进入工作台统一处理批量文件。
 
-## 功能概览（完整）
+## 平台支持
 
-1. 实时监听与即时弹窗
-- 支持多目录后台监听。
-- 通过缓冲合并机制降低高频事件造成的弹窗打扰。
-- 新文件弹窗支持：一键按推荐归类、手动选择目录、一键删除（进回收站）、暂不处理。
-- 支持弹窗自动关闭时长配置。
+- Windows：完整功能支持，包含托盘、自启、桌面快捷方式、自动更新等。
+- macOS：支持主功能、托盘/菜单栏工作流、扫描、历史、设置和更新检查。
+- Linux：支持主功能、系统托盘工作流、扫描、历史、设置和更新检查。
 
-2. 智能推荐（规则 + 习惯 + 可选 LLM）
-- 本地规则可按扩展名推荐目标目录。
-- 结合历史操作习惯增强推荐稳定性。
-- 可选接入 LLM，异步返回推荐目录并回填到弹窗。
-- 支持多服务商配置（通过 `config/llm_providers.json`）。
+说明：
+- Windows 专属功能会在文档里单独标注。
+- 不同桌面环境对托盘显示、自启能力、文件系统监听细节的支持可能略有差异。
 
-3. 批量扫描与分发
-- 支持“扫描默认监听目录”。
-- 支持“扫描指定文件夹”。
-- 扫描结果可在工作台中集中批量处理。
-- 支持按推荐结果进行批量分发。
+## 功能总览
 
-4. 删除与撤销安全
-- 删除进入系统回收站，不执行直接物理删除。
-- 支持成功提示弹窗中的快捷撤销。
-- 支持从历史记录中单条撤销或按筛选结果批量撤销。
-- 对回收站恢复提供兜底恢复逻辑，提升异常场景可恢复性。
+1. 文件监听与自动归类
+- 支持监听多个目录。
+- 支持按后缀白名单和排除规则过滤文件。
+- 监听事件带缓冲合并，避免短时间内重复弹窗。
+- 新文件到达后会触发推荐处理。
 
-5. 历史追踪与可审计
-- 持久记录 `move`、`new`、`delete`、`undo`、`rename` 等操作。
-- 历史面板支持筛选与检索。
-- 可用于回溯整理行为和问题排查。
+2. 弹窗交互与快速决策
+- 可直接选择推荐目录进行归类。
+- 可手动指定目录。
+- 可一键删除到系统回收站。
+- 可选择暂不处理，后续继续保留。
 
-6. 工作台与多标签交互
-- 提供统一工作台，内置扫描、历史、设置页。
-- 标签页支持关闭、切换。
-- 支持将标签拖出为独立窗口，再回附到工作台。
+3. 工作台与批量操作
+- 提供统一工作台。
+- 支持扫描默认监听目录。
+- 支持扫描指定文件夹。
+- 支持批量查看、批量分发、批量处理。
 
-7. 系统托盘与后台运行
-- 常驻系统托盘，支持单击/双击快速唤起工作台。
-- 托盘菜单提供：打开工作台、立即扫描、扫描指定目录、退出等操作。
-- 支持“勿扰模式（暂停弹窗）”和“监听开关（运行中/已暂停）”。
+4. 历史记录与撤销
+- 记录 move、new、delete、undo、rename 等行为。
+- 支持按历史记录筛选和检索。
+- 支持从历史中撤销操作。
 
-8. 首次启动引导
-- 首次运行自动进入引导流程。
-- 可在引导中配置监听目录、LLM 提供商和 API Key。
-- 引导结果写入运行时配置，后续可在设置中继续调整。
+5. 智能推荐
+- 默认使用本地规则和历史习惯推荐目录。
+- 支持可选 LLM 推荐增强。
+- LLM 推荐结果可异步回填到弹窗界面。
 
-9. 主题与设置热更新
-- 支持 `light`、`dark`、`system` 三种主题模式。
-- 托盘菜单、工作台、历史与设置面板统一跟随主题刷新。
-- 设置保存后可热更新监听目录、缓冲时间、后缀白名单、排除规则等。
+6. 主题与界面
+- 支持浅色、深色、跟随系统三种主题。
+- 托盘、工作台、历史、设置界面统一刷新。
+- 支持拖出标签页形成独立窗口，再重新附回工作台。
 
-10. Windows 集成能力
-- 支持开机自动后台启动（注册表 Run 项）。
-- 支持一键创建桌面快捷方式。
-- 打包版支持单实例运行，重复启动会唤起已运行实例工作台。
+7. 自动更新
+- 启动后自动检查更新。
+- 发现新版本时会通知用户。
+- 用户可选择立即更新或稍后更新。
+- 托盘菜单保留手动“检查更新”入口。
 
-11. 打包与运行时一致性
-- 提供一键打包脚本与通用打包脚本。
-- 打包后运行配置优先使用可执行文件同目录，便于携带部署。
-- 支持安装目标路径记录与后续自更新式覆盖启动。
+8. 系统集成
+- Windows 下支持开机自启。
+- Windows 下支持创建桌面快捷方式。
+- 支持单实例运行。
+- 支持系统托盘常驻运行。
 
-## 技术栈
+9. 首次启动引导
+- 首次运行会进入引导。
+- 可配置监听目录、归档目录、LLM 参数和部分启动偏好。
+- 引导结果会写入运行时配置。
 
-- Python
-- PyQt6
-- watchdog
-- send2trash
-- PyInstaller
+## 工作流程
 
-## 运行环境
+Autosorter 的主要工作方式如下：
 
-- Python 3.8+
-- Windows / Linux / macOS（当前以 Windows 体验为主）
+1. 监听指定目录中的新文件。
+2. 根据规则、历史和可选 LLM 生成推荐目录。
+3. 通过弹窗或工作台让你确认操作。
+4. 执行移动、删除、归档或批量处理。
+5. 将结果写入历史，方便回溯和撤销。
 
 ## 快速开始
 
-1. 进入项目目录
+### 1. 创建虚拟环境
 
-```bash
-cd Autosorter-masterv1.1.0
-```
-
-2. 创建虚拟环境
-
-```bash
+```powershell
 python -m venv .venv
 ```
 
-3. 激活虚拟环境
+### 2. 安装依赖
 
-Windows PowerShell:
+Windows PowerShell：
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
-```
-
-Windows CMD:
-
-```bat
-.venv\Scripts\activate.bat
-```
-
-Linux/macOS:
-
-```bash
-source .venv/bin/activate
-```
-
-4. 安装依赖
-
-```bash
 pip install -r requirements.txt
 ```
 
-5. 启动应用
+### 3. 启动程序
 
-```bash
+```powershell
 python main.py
 ```
 
-## 配置文件说明
+首次运行会进入引导流程。完成后即可开始监听和整理文件。
 
-- `config/default.ini`：默认配置模板
-- `config/user.ini`：用户本地配置
-- `config/llm_providers.json`：LLM 服务商模板
+## 配置说明
 
-常用配置项（`config/default.ini` / `config/user.ini`）：
+Autosorter 使用两类配置：
 
-- `[monitor].watch_dirs`：监听目录列表
-- `[monitor].allowed_extensions`：允许处理的文件后缀
-- `[monitor].exclude_patterns`：排除规则
-- `[archive].target_dir`：默认归档目录
-- `[ui].theme`：`light` / `dark` / `system`
-- `[behavior].buffer_interval_ms`：事件缓冲时间（毫秒）
-- `[behavior].toast_auto_close_seconds`：弹窗自动关闭时间（1-60 秒）
+1. config.ini
+- 监听目录
+- 目标目录
+- 主题
+- 缓冲时间
+- 弹窗行为
 
-## LLM 推荐（可选）
+2. config.json
+- 引导结果
+- LLM 配置
+- 启动/安装信息
+- 更新源配置
 
-如果你希望在弹窗中启用智能推荐：
+### 更新源配置
 
-1. 在配置中启用 LLM 相关选项。
-2. 正确填写服务商参数（API Key、Base URL、Model）。
-3. 确保网络连通。
+程序会读取根目录的 [config.json](config.json) 中的 update 段。
+当前已为你配置好 Gitee 更新源：
 
-相关代码位于：
+```json
+{
+  "update": {
+    "provider": "gitee",
+    "owner": "Upp365",
+    "repo": "Autosorter",
+    "access_token": "",
+    "manifest_url": "",
+    "asset_name": "Autosorter.exe",
+    "check_timeout_seconds": 12
+  }
+}
+```
 
-- `app/llm/llm_router.py`
-- `app/llm/adapters/`
-- `app/llm/prompts/`
+字段说明：
+
+- provider：更新源类型，当前使用 gitee。
+- owner：仓库拥有者。
+- repo：仓库名称。
+- access_token：私有仓库时可填写访问令牌。
+- manifest_url：自定义更新清单地址，填写后优先使用该接口。
+- asset_name：发布附件文件名，默认是 Autosorter.exe。
+- check_timeout_seconds：检查更新超时时间。
+
+更新检查逻辑：
+
+- 启动后自动检查。
+- 若发现新版本，会弹出提示。
+- 用户确认后会下载更新并重启应用。
+
+## Windows 专属能力
+
+- 开机自动后台启动。
+- 创建桌面快捷方式。
+- 自动更新替换当前可执行文件。
 
 ## 打包发布
 
-Windows 一键脚本：
+推荐使用 Python 打包脚本：
+
+```powershell
+python build.py
+```
+
+或使用 Windows 批处理：
 
 ```bat
 build_win.bat
 ```
 
-通用打包脚本：
+打包产物：
 
-```bash
-python build.py
-```
-
-可选参数：
-
-```bash
-python build.py --skip-install
-python build.py --dry-run
-```
-
-默认产物：
-
-- `dist/Autosorter.exe`
-
-说明：
-
-- 打包脚本会校验根目录 `app.ico`。
-- 打包运行时配置优先使用可执行文件同目录（便于携带和迁移）。
+- [dist/Autosorter.exe](dist/Autosorter.exe)
 
 ## 测试
 
-```bash
+```powershell
 pytest -q
-```
-
-主要测试覆盖：
-
-- `tests/test_history_undo.py`
-- `tests/test_recycle_bin.py`
-- `tests/test_llm_intent_inference.py`
-- `tests/test_frameless_window.py`
-
-## 项目结构（简要）
-
-```text
-Autosorter-masterv1.1.0/
-├── main.py
-├── config.py
-├── watcher.py
-├── executor.py
-├── database.py
-├── ui.py
-├── app/
-│   ├── core/
-│   ├── domain/
-│   ├── infra/
-│   ├── llm/
-│   ├── ui/
-│   └── workflows/
-├── config/
-├── scripts/
-└── tests/
 ```
 
 ## 常见问题
 
-1. 监听后没有弹出建议
-- 检查监听目录是否存在且可访问。
-- 检查 `allowed_extensions` 是否包含目标文件后缀。
-- 检查 `exclude_patterns` 是否误匹配。
+1. 检查更新时提示未配置更新源
+- 检查根目录是否存在 [config.json](config.json)。
+- 确认 update.owner 和 update.repo 已填写，或者 manifest_url 可访问。
 
-2. LLM 推荐无返回或超时
-- 检查 API Key / Base URL / Model。
-- 检查网络和服务商可用性。
+2. 检测到新版本但下载失败
+- 检查 Gitee Release 中的附件名是否与 asset_name 一致。
+- 如果仓库是私有的，请填写 access_token。
+- 如果使用自定义接口，请确保返回 version、download_url、notes。
 
-3. 打包版与源码版行为差异
-- 打包版读取的是可执行文件同目录下的运行配置。
-- 请确认该目录下 `config.json` 与初始化标记是否符合预期。
+3. 监听没有触发
+- 检查监听目录是否存在。
+- 检查后缀白名单是否包含目标文件类型。
+- 检查排除规则是否误过滤。
+
+4. Windows 能用，macOS 或 Linux 行为不同
+- 部分系统集成功能依赖桌面环境，托盘显示、自启和回收站行为可能略有差异。
+
+## 项目结构
+
+```text
+Autosorter/
+├── main.py
+├── config.py
+├── database.py
+├── executor.py
+├── watcher.py
+├── ui.py
+├── app/
+├── config/
+├── scripts/
+├── tests/
+└── dist/
+```
 
 ## 许可证
 

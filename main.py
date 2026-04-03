@@ -5,9 +5,14 @@ import shutil
 import subprocess
 import logging
 import time
+import threading
+import tempfile
+import re
+from urllib.parse import urlparse
 from typing import Optional
+import requests
 
-from PyQt6.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QStyle, QDialog, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTabWidget, QPushButton, QTabBar
+from PyQt6.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QStyle, QDialog, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTabWidget, QPushButton, QTabBar, QMessageBox
 from PyQt6.QtGui import QAction, QIcon
 from PyQt6.QtCore import Qt, QObject, pyqtSignal, QTimer, QLockFile, QDir, QPoint, QSize, QEvent, QRect
 
@@ -28,7 +33,20 @@ logging.basicConfig(
     datefmt='%Y-%m-%d %H:%M:%S'
 )
 
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.5.0"
+UPDATE_CHECK_DELAY_MS = 8000
+
+
+def _default_update_config() -> dict:
+    return {
+        "provider": "gitee",
+        "owner": "Upp365",
+        "repo": "Autosorter",
+        "access_token": "",
+        "manifest_url": "",
+        "asset_name": "Autosorter.exe",
+        "check_timeout_seconds": 12,
+    }
 
 
 def _is_system_dark_mode() -> bool:
@@ -64,6 +82,18 @@ _single_instance_lock: Optional[QLockFile] = None
 SCAN_EXECUTABLE_EXTENSIONS = {
     ".exe", ".msi", ".bat", ".cmd", ".com", ".scr", ".ps1", ".vbs", ".jar"
 }
+
+
+def _version_key(version: str) -> tuple[int, ...]:
+    cleaned = (version or "").strip().lstrip("vV")
+    if not cleaned:
+        return (0,)
+    parts = [int(x) for x in re.findall(r"\d+", cleaned)]
+    return tuple(parts) if parts else (0,)
+
+
+def _is_newer_version(current_version: str, latest_version: str) -> bool:
+    return _version_key(latest_version) > _version_key(current_version)
 
 
 def resource_path(relative_path):
@@ -311,10 +341,19 @@ def ensure_runtime_onboarding(kf: dict) -> tuple[dict, bool]:
 
     wizard = OnboardingWizard(kf, default_install_dir=_default_install_dir())
     if wizard.exec() == OnboardingWizard.DialogCode.Accepted and wizard.result_payload:
-        wizard.result_payload["initialized_by_user"] = True
-        save_runtime_config(wizard.result_payload)
+        payload = dict(wizard.result_payload)
+        payload["initialized_by_user"] = True
+
+        existing_update = runtime.get("update", {}) if isinstance(runtime.get("update", {}), dict) else {}
+        payload_update = payload.get("update", {}) if isinstance(payload.get("update", {}), dict) else {}
+        merged_update = _default_update_config()
+        merged_update.update(existing_update)
+        merged_update.update(payload_update)
+        payload["update"] = merged_update
+
+        save_runtime_config(payload)
         mark_user_initialized()
-        return wizard.result_payload, True
+        return payload, True
 
     default_watch = kf.get("Downloads", os.path.join(os.path.expanduser("~"), "Downloads"))
 
@@ -331,6 +370,7 @@ def ensure_runtime_onboarding(kf: dict) -> tuple[dict, bool]:
         "installation": {
             "install_dir": _default_install_dir(),
         },
+        "update": _default_update_config(),
     }
     save_runtime_config(fallback)
     return fallback, True
@@ -1235,6 +1275,8 @@ class MainController(QObject):
         self.llm_router = self._build_llm_router()
         self.dnd_mode = False
         self.monitoring_enabled = True
+        self._update_check_in_progress = False
+        self._update_download_in_progress = False
 
         buf_ms = cfg.get_buffer_ms(app_config)
         self.buffer_timer = QTimer(self)
@@ -1325,6 +1367,296 @@ class MainController(QObject):
                 self.ignored_file_ids[fid] = now
         logging.info(f"已标记暂不处理文件 {len(file_paths)} 个")
 
+    # ────────────── 更新 ──────────────
+
+    def _get_update_config(self) -> dict:
+        update_cfg = self.runtime_config.get("update", {}) if isinstance(self.runtime_config, dict) else {}
+        if not isinstance(update_cfg, dict):
+            update_cfg = {}
+        defaults = _default_update_config()
+        return {
+            "provider": str(update_cfg.get("provider", defaults["provider"]) or defaults["provider"]).strip().lower(),
+            "owner": str(update_cfg.get("owner", defaults["owner"]) or defaults["owner"]).strip(),
+            "repo": str(update_cfg.get("repo", defaults["repo"]) or defaults["repo"]).strip(),
+            "access_token": str(update_cfg.get("access_token", defaults["access_token"]) or defaults["access_token"]).strip(),
+            "manifest_url": str(update_cfg.get("manifest_url", defaults["manifest_url"]) or defaults["manifest_url"]).strip(),
+            "asset_name": str(update_cfg.get("asset_name", defaults["asset_name"]) or defaults["asset_name"]).strip(),
+            "check_timeout_seconds": max(5, min(30, int(update_cfg.get("check_timeout_seconds", defaults["check_timeout_seconds"]) or defaults["check_timeout_seconds"]))),
+        }
+
+    def _has_update_source(self, update_cfg: dict) -> bool:
+        if (update_cfg.get("manifest_url") or "").strip():
+            return True
+        return bool((update_cfg.get("owner") or "").strip() and (update_cfg.get("repo") or "").strip())
+
+    def schedule_auto_update_check(self):
+        update_cfg = self._get_update_config()
+        if not self._has_update_source(update_cfg):
+            return
+        QTimer.singleShot(UPDATE_CHECK_DELAY_MS, lambda: self.check_for_updates(manual=False))
+
+    def check_for_updates(self, manual: bool = True):
+        if self._update_check_in_progress:
+            if manual:
+                self.tray_icon.showMessage("检查更新", "正在检查更新，请稍候…")
+            return
+
+        update_cfg = self._get_update_config()
+        if not self._has_update_source(update_cfg):
+            if manual:
+                self.tray_icon.showMessage("检查更新", "未配置更新源，请先在 config.json 的 update 段配置 manifest_url 或 owner/repo")
+            return
+
+        self._update_check_in_progress = True
+
+        def _worker():
+            try:
+                info = self._fetch_latest_release_info(update_cfg)
+
+                def _on_ui_done():
+                    try:
+                        if not info:
+                            if manual:
+                                self.tray_icon.showMessage("检查更新", "未获取到可用更新信息")
+                            return
+
+                        latest_version = str(info.get("version", "")).strip()
+                        if not latest_version:
+                            if manual:
+                                self.tray_icon.showMessage("检查更新", "更新源返回数据不完整（缺少版本号）")
+                            return
+
+                        if _is_newer_version(APP_VERSION, latest_version):
+                            self._prompt_update_available(info, manual=manual)
+                        elif manual:
+                            self.tray_icon.showMessage("检查更新", f"当前已是最新版本 v{APP_VERSION}")
+                    finally:
+                        self._update_check_in_progress = False
+
+                QTimer.singleShot(0, _on_ui_done)
+            except Exception as e:
+                logging.error(f"检查更新失败: {e}")
+
+                def _on_ui_error():
+                    self._update_check_in_progress = False
+                    if manual:
+                        self.tray_icon.showMessage("检查更新", "检查更新失败，请稍后重试")
+
+                QTimer.singleShot(0, _on_ui_error)
+
+        threading.Thread(target=_worker, name="update-check", daemon=True).start()
+
+    def _fetch_latest_release_info(self, update_cfg: dict) -> Optional[dict]:
+        timeout = float(update_cfg.get("check_timeout_seconds", 12) or 12)
+        manifest_url = (update_cfg.get("manifest_url") or "").strip()
+
+        if manifest_url:
+            resp = requests.get(manifest_url, timeout=timeout)
+            resp.raise_for_status()
+            data = resp.json()
+            if not isinstance(data, dict):
+                return None
+            version = str(data.get("version") or data.get("tag") or data.get("tag_name") or "").strip()
+            download_url = str(data.get("download_url") or data.get("url") or "").strip()
+            notes = str(data.get("notes") or data.get("body") or data.get("changelog") or "").strip()
+            return {
+                "version": version,
+                "download_url": download_url,
+                "notes": notes,
+            }
+
+        owner = (update_cfg.get("owner") or "").strip()
+        repo = (update_cfg.get("repo") or "").strip()
+        if not owner or not repo:
+            return None
+
+        token = (update_cfg.get("access_token") or "").strip()
+        params = {"access_token": token} if token else None
+        api = f"https://gitee.com/api/v5/repos/{owner}/{repo}/releases/latest"
+        resp = requests.get(api, params=params, timeout=timeout)
+        resp.raise_for_status()
+        release = resp.json()
+        if not isinstance(release, dict):
+            return None
+
+        latest_version = str(release.get("tag_name") or release.get("name") or "").strip()
+        notes = str(release.get("body") or "").strip()
+        assets = release.get("assets") or release.get("attach_files") or []
+        if not isinstance(assets, list):
+            assets = []
+
+        expected_name = (update_cfg.get("asset_name") or "Autosorter.exe").strip().lower()
+        chosen = None
+        for item in assets:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "").strip().lower()
+            if name and name == expected_name:
+                chosen = item
+                break
+        if not chosen:
+            for item in assets:
+                if not isinstance(item, dict):
+                    continue
+                name = str(item.get("name") or "").strip().lower()
+                if name.endswith(".exe"):
+                    chosen = item
+                    break
+
+        download_url = ""
+        if isinstance(chosen, dict):
+            for key in ("browser_download_url", "download_url", "url"):
+                value = str(chosen.get(key) or "").strip()
+                if value:
+                    download_url = value
+                    break
+
+        return {
+            "version": latest_version,
+            "download_url": download_url,
+            "notes": notes,
+        }
+
+    def _prompt_update_available(self, info: dict, manual: bool):
+        latest_version = str(info.get("version") or "").strip()
+        download_url = str(info.get("download_url") or "").strip()
+        notes = str(info.get("notes") or "").strip()
+
+        if not download_url:
+            if manual:
+                self.tray_icon.showMessage("检查更新", "已发现新版本，但未找到可下载的安装包")
+            return
+
+        note_preview = notes[:160].replace("\n", " ") if notes else "暂无更新说明"
+        title = "发现新版本"
+        body = (
+            f"当前版本：v{APP_VERSION}\n"
+            f"最新版本：v{latest_version}\n\n"
+            f"更新说明：{note_preview}\n\n"
+            "是否立即下载并更新？"
+        )
+
+        choice = QMessageBox.question(
+            None,
+            title,
+            body,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+
+        if choice == QMessageBox.StandardButton.Yes:
+            self._download_and_install_update(info)
+        elif manual:
+            self.tray_icon.showMessage("检查更新", "已取消，本次不更新")
+        else:
+            self.tray_icon.showMessage("发现更新", f"检测到 v{latest_version}，你可在托盘菜单手动更新")
+
+    def _download_and_install_update(self, info: dict):
+        if self._update_download_in_progress:
+            self.tray_icon.showMessage("自动更新", "更新包正在下载，请稍候…")
+            return
+
+        self._update_download_in_progress = True
+        self.tray_icon.showMessage("自动更新", "正在下载更新包，请稍候…")
+
+        def _worker():
+            update_dir = tempfile.mkdtemp(prefix="autosorter_update_")
+            try:
+                download_url = str(info.get("download_url") or "").strip()
+                parsed = urlparse(download_url)
+                file_name = os.path.basename(parsed.path) or "Autosorter_update.exe"
+                if not file_name.lower().endswith(".exe"):
+                    file_name = "Autosorter_update.exe"
+                new_exe = os.path.join(update_dir, file_name)
+
+                with requests.get(download_url, stream=True, timeout=60) as resp:
+                    resp.raise_for_status()
+                    with open(new_exe, "wb") as f:
+                        for chunk in resp.iter_content(chunk_size=1024 * 256):
+                            if chunk:
+                                f.write(chunk)
+
+                def _on_download_ok():
+                    self._update_download_in_progress = False
+                    latest_version = str(info.get("version") or "").strip()
+                    choice = QMessageBox.question(
+                        None,
+                        "更新包下载完成",
+                        f"v{latest_version} 已下载完成。\n是否现在安装并重启应用？",
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                        QMessageBox.StandardButton.Yes,
+                    )
+                    if choice == QMessageBox.StandardButton.Yes:
+                        if not self._apply_downloaded_update(new_exe):
+                            self.tray_icon.showMessage("自动更新", "自动安装失败，请手动替换可执行文件")
+                    else:
+                        self.tray_icon.showMessage("自动更新", f"已下载更新包：{new_exe}")
+
+                QTimer.singleShot(0, _on_download_ok)
+            except Exception as e:
+                logging.error(f"下载更新包失败: {e}")
+                try:
+                    shutil.rmtree(update_dir, ignore_errors=True)
+                except Exception:
+                    pass
+
+                def _on_download_error():
+                    self._update_download_in_progress = False
+                    self.tray_icon.showMessage("自动更新", "下载更新包失败，请稍后重试")
+
+                QTimer.singleShot(0, _on_download_error)
+
+        threading.Thread(target=_worker, name="update-download", daemon=True).start()
+
+    def _apply_downloaded_update(self, new_exe: str) -> bool:
+        if sys.platform != "win32" or not getattr(sys, "frozen", False):
+            self.tray_icon.showMessage("自动更新", "当前运行模式不支持自动替换，请手动安装更新")
+            return False
+
+        if not os.path.exists(new_exe):
+            self.tray_icon.showMessage("自动更新", "更新包不存在，无法安装")
+            return False
+
+        try:
+            current_exe = os.path.abspath(sys.executable)
+            script_name = f"autosorter_apply_update_{int(time.time())}.bat"
+            script_path = os.path.join(tempfile.gettempdir(), script_name)
+
+            script = [
+                "@echo off",
+                "setlocal",
+                f'set "NEW_EXE={new_exe}"',
+                f'set "TARGET_EXE={current_exe}"',
+                "timeout /t 2 /nobreak >nul",
+                "set RETRIES=0",
+                ":retry",
+                "copy /y \"%NEW_EXE%\" \"%TARGET_EXE%\" >nul",
+                "if errorlevel 1 (",
+                "  set /a RETRIES+=1",
+                "  if %RETRIES% GEQ 12 goto fail",
+                "  timeout /t 1 /nobreak >nul",
+                "  goto retry",
+                ")",
+                "start \"\" \"%TARGET_EXE%\"",
+                "del /f /q \"%NEW_EXE%\" >nul 2>nul",
+                "del /f /q \"%~f0\" >nul 2>nul",
+                "exit /b 0",
+                ":fail",
+                "start \"\" \"%TARGET_EXE%\"",
+                "exit /b 1",
+            ]
+
+            with open(script_path, "w", encoding="utf-8") as f:
+                f.write("\r\n".join(script))
+
+            subprocess.Popen(["cmd", "/c", script_path], creationflags=subprocess.CREATE_NO_WINDOW)
+            self.quit_app()
+            return True
+        except Exception as e:
+            logging.error(f"执行自动更新失败: {e}")
+            self.tray_icon.showMessage("自动更新", "更新安装失败，请手动安装")
+            return False
+
     # ────────────── 托盘 ──────────────
 
     def update_tray_theme(self):
@@ -1362,15 +1694,6 @@ class MainController(QObject):
         show_all_action.triggered.connect(self.show_all_interfaces)
         self.tray_menu.addAction(show_all_action)
 
-        scan_action = QAction("🔍 立即扫描默认目录", self)
-        scan_action.triggered.connect(self.scan_unclassified_files)
-        self.tray_menu.addAction(scan_action)
-
-        # 📂 自定义扫描（Phase 3B 新增）
-        custom_scan_action = QAction("📂 扫描指定文件夹", self)
-        custom_scan_action.triggered.connect(self.scan_custom_folder)
-        self.tray_menu.addAction(custom_scan_action)
-
         self.tray_menu.addSeparator()
 
         self.dnd_action = QAction("🔕 勿扰模式（暂停弹窗）", self)
@@ -1395,6 +1718,10 @@ class MainController(QObject):
         shortcut_action = QAction("📌 创建桌面快捷方式", self)
         shortcut_action.triggered.connect(self.create_desktop_shortcut)
         self.tray_menu.addAction(shortcut_action)
+
+        update_action = QAction("🔄 检查更新", self)
+        update_action.triggered.connect(lambda: self.check_for_updates(manual=True))
+        self.tray_menu.addAction(update_action)
 
         self.tray_menu.addSeparator()
 
@@ -1664,7 +1991,7 @@ class MainController(QObject):
         for fp in files:
             if not fp or not os.path.exists(fp):
                 continue
-            target, _ = self.executor.get_extension_target_dir(fp)
+            target, _ = self.executor.get_extension_target_dir(fp, base_dir=os.path.dirname(fp))
             bucket.setdefault(target, []).append(fp)
 
         moved_total = 0
@@ -1674,9 +2001,9 @@ class MainController(QObject):
 
         if moved_total > 0:
             self.show_success_toast()
-            self.tray_icon.showMessage("扩展名归类完成", f"已按扩展名归类 {moved_total} 个文件")
+            self.tray_icon.showMessage("扩展名分类完成", f"已按扩展名和年月归类 {moved_total} 个文件")
         else:
-            self.tray_icon.showMessage("处理失败", "未成功按扩展名归类，文件可能已不存在或被占用")
+            self.tray_icon.showMessage("处理失败", "未成功按扩展名分类并按年月归类，文件可能已不存在或被占用")
 
     def _request_llm_recommendation_async(self, file_path: str, toast: ToastNotification):
         if not self.llm_router:
@@ -1839,7 +2166,6 @@ class MainController(QObject):
 
     def create_desktop_shortcut(self):
         if sys.platform != 'win32': return
-        import subprocess, shutil, tempfile
 
         kf = get_user_known_folders()
         desktop = kf.get("Desktop", os.path.join(os.path.expanduser("~"), "Desktop"))
@@ -1886,6 +2212,7 @@ class MainController(QObject):
     def start(self):
         self.start_monitoring(notify=False)
         self.show_all_signal_timer.start()
+        self.schedule_auto_update_check()
 
     def stop(self):
         self.show_all_signal_timer.stop()
@@ -1955,7 +2282,7 @@ if __name__ == "__main__":
 
     target_dir = cfg.get_target_dir(app_config)
     if not target_dir:
-        target_dir = os.path.join(kf.get("Documents", os.path.expanduser("~")), "Autosorter_Archive")
+        target_dir = os.path.join(_runtime_base_dir(), "Autosorter_Archive")
         cfg.set_target_dir(app_config, target_dir)
         cfg.save_config(app_config)
 

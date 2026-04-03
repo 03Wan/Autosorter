@@ -751,7 +751,7 @@ class ScanResultDialog(FramelessGlassWindow):
             btn_row.setContentsMargins(10, 10, 10, 10)
             btn_row.setSpacing(10)
             self.btn_process = QPushButton("处理已勾选文件")
-            self.btn_process_by_rec = QPushButton("按扩展名自动归类")
+            self.btn_process_by_rec = QPushButton("按扩展名分类（按年月）")
             self.btn_delete_selected = QPushButton("一键删除已选")
             self.btn_cancel = QPushButton("关闭")
             self.btn_process.setObjectName("scanActionBtn")
@@ -930,11 +930,21 @@ class ScanResultDialog(FramelessGlassWindow):
         except Exception as exc:
             logging.exception(f"扫描窗口居中失败: {exc}")
 
+    def _sync_title_count(self, filtered_count: int | None = None):
+        total = len(self.found_files)
+        visible = total if filtered_count is None else max(0, int(filtered_count))
+        if visible == total:
+            self.lbl_title.setText(f"发现 {total} 个可整理文件")
+        else:
+            self.lbl_title.setText(f"发现 {visible} / {total} 个可整理文件")
+
     def populate_grouped_list(self):
         try:
             self.list_widget.clear()
+            filtered_files = self._get_filtered_files()
+            self._sync_title_count(len(filtered_files))
             groups: dict[str, list[str]] = {}
-            for path in self._get_filtered_files():
+            for path in filtered_files:
                 _, ext = os.path.splitext(path)
                 grp = ext[1:].upper() if ext else "无后缀"
                 groups.setdefault(grp, []).append(path)
@@ -1261,7 +1271,7 @@ class ScanResultDialog(FramelessGlassWindow):
             if file_path in self.found_files:
                 self.found_files.remove(file_path)
             self._checked_state.pop(file_path, None)
-            self.lbl_title.setText(f"发现 {len(self.found_files)} 个可整理文件")
+            self._sync_title_count()
             self._refresh_source_filter_options()
             self._refresh_group_filter_options()
             self.populate_grouped_list()
@@ -1309,7 +1319,7 @@ class ScanResultDialog(FramelessGlassWindow):
             self.sig_process_by_recommendation.emit(selected_files)
             self.close()
         except Exception as exc:
-            logging.exception(f"按扩展名自动归类失败: {exc}")
+            logging.exception(f"按扩展名分类失败: {exc}")
 
     def on_delete_selected(self):
         """一键把当前勾选文件移入回收站。"""
@@ -1340,7 +1350,7 @@ class ScanResultDialog(FramelessGlassWindow):
                 self.found_files = [p for p in self.found_files if p not in selected_paths]
                 for p in selected_paths:
                     self._checked_state.pop(p, None)
-                self.lbl_title.setText(f"发现 {len(self.found_files)} 个可整理文件")
+                self._sync_title_count()
                 self._refresh_group_filter_options()
                 self.populate_grouped_list()
                 themed_information(self, "完成", f"已删除 {deleted} 个文件（可撤销）")
@@ -1383,7 +1393,25 @@ class ToastNotification(FramelessGlassWindow):
     def _build_ui(self):
         try:
             self.lbl_window_title.setText("Autosorter - 智能建议")
-            self.lbl_window_title.setStyleSheet("font-size: 22px; font-weight: 900;")
+            self.lbl_window_title.setStyleSheet("font-size: 20px; font-weight: 900;")
+
+            # 实时弹窗采用更紧凑的标题与内容布局，减少顶部留白。
+            if hasattr(self, "title_bar") and self.title_bar:
+                self.title_bar.setFixedHeight(38)
+                tl = self.title_bar.layout()
+                if tl:
+                    tl.setContentsMargins(2, 0, 2, 0)
+                    tl.setSpacing(4)
+            if hasattr(self, "blur_deco") and self.blur_deco:
+                self.blur_deco.hide()
+            card_layout = self.glass_card.layout() if hasattr(self, "glass_card") else None
+            if card_layout:
+                card_layout.setContentsMargins(10, 8, 10, 10)
+                card_layout.setSpacing(6)
+            if hasattr(self, "content_layout") and self.content_layout:
+                self.content_layout.setContentsMargins(2, 0, 2, 2)
+                self.content_layout.setSpacing(8)
+                self.content_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
 
             self.btn_min.hide()
             self.btn_close.show()
@@ -1391,7 +1419,7 @@ class ToastNotification(FramelessGlassWindow):
             self.btn_close.clicked.disconnect()
             self.btn_close.clicked.connect(self._trigger_ignore)
 
-            self.setFixedSize(440, 350 if len(self.file_names) > 1 else 330)
+            self.setFixedSize(430, 250 if len(self.file_names) > 1 else 310)
 
             if len(self.file_names) > 1:
                 title = f"捕获到 {len(self.file_names)} 个新文件"
@@ -1428,7 +1456,7 @@ class ToastNotification(FramelessGlassWindow):
 
             self.content_layout.addWidget(self.lbl_title)
             self.content_layout.addWidget(self.lbl_sub)
-            self.content_layout.addSpacing(6)
+            self.content_layout.addSpacing(2)
             self.content_layout.addWidget(self.btn_llm)
             self.content_layout.addWidget(self.btn_manual)
             self.content_layout.addWidget(self.btn_delete)

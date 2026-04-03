@@ -38,7 +38,7 @@ DEFAULT_CONFIG = {
     "monitor": {
         "watch_dirs": "",           # 首次运行时由向导或 OS 路径填充
         "exclude_patterns": ".git,node_modules,.tmp,~$,Thumbs.db",
-        "allowed_extensions": ".doc,.docx,.xls,.xlsx,.ppt,.pptx,.pdf,.wps,.et,.dps,.csv,.txt,.md,.rtf,.jpg,.jpeg,.png,.gif,.bmp,.webp,.svg,.heic,.mp4,.mkv,.avi,.mov,.wmv,.flv,.webm,.m4v,.mp3,.wav,.flac,.aac,.m4a,.ogg,.zip,.rar,.7z,.tar,.gz,.py,.js,.ts,.json,.yaml,.yml,.xml,.exe,.msi,.bat,.cmd,.com,.scr,.ps1,.vbs,.jar"
+        "allowed_extensions": ".doc,.docx,.xls,.xlsx,.ppt,.pptx,.pdf,.wps,.et,.dps,.csv,.tsv,.txt,.md,.rtf,.odt,.ods,.odp,.pages,.numbers,.key,.epub,.mobi,.jpg,.jpeg,.png,.gif,.bmp,.webp,.svg,.heic,.ico,.tif,.tiff,.raw,.cr2,.nef,.psd,.ai,.mp4,.mkv,.avi,.mov,.wmv,.flv,.webm,.m4v,.rmvb,.3gp,.mp3,.wav,.flac,.aac,.m4a,.ogg,.wma,.aiff,.zip,.rar,.7z,.tar,.gz,.bz2,.xz,.iso,.cab,.py,.js,.ts,.jsx,.tsx,.vue,.html,.htm,.css,.scss,.less,.json,.yaml,.yml,.xml,.toml,.ini,.sql,.ipynb,.sh,.exe,.msi,.bat,.cmd,.com,.scr,.ps1,.psm1,.vbs,.jar,.db,.sqlite,.accdb,.parquet"
     },
     "archive": {
         "target_dir": ""            # 首次运行时填充
@@ -162,7 +162,11 @@ def set_exclude_patterns(config: configparser.ConfigParser, patterns: list[str])
 def get_allowed_extensions(config: configparser.ConfigParser) -> set[str]:
     raw = config.get("monitor", "allowed_extensions", fallback=DEFAULT_CONFIG["monitor"]["allowed_extensions"])
     result: set[str] = set()
-    for p in raw.split(","):
+    merged_raw = ",".join([
+        DEFAULT_CONFIG["monitor"]["allowed_extensions"],
+        raw,
+    ])
+    for p in merged_raw.split(","):
         x = p.strip().lower()
         if not x:
             continue

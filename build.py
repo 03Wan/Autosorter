@@ -9,6 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 APP_ICON = ROOT / "app.ico"
 MAIN_FILE = ROOT / "main.py"
+RUNTIME_CONFIG = ROOT / "config.json"
 
 
 def run(cmd: list[str], cwd: Path) -> None:
@@ -71,6 +72,18 @@ def move_output_for_windows() -> None:
         print("[WARN] 未在 dist 目录找到 Autosorter.exe")
 
 
+def copy_runtime_config_to_dist() -> None:
+    dist_dir = ROOT / "dist"
+    if not RUNTIME_CONFIG.exists():
+        print(f"[WARN] 未找到运行时配置文件: {RUNTIME_CONFIG}")
+        return
+
+    dist_dir.mkdir(parents=True, exist_ok=True)
+    target = dist_dir / "config.json"
+    shutil.copy2(RUNTIME_CONFIG, target)
+    print(f"[OK] 已复制运行时配置: {target}")
+
+
 def install_deps() -> None:
     run(
         [
@@ -115,6 +128,7 @@ def main() -> int:
             return 0
 
         run(cmd, cwd=ROOT)
+        copy_runtime_config_to_dist()
         move_output_for_windows()
         print("[DONE] Build finished.")
         return 0
