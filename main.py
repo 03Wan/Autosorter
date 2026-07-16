@@ -26,6 +26,7 @@ from settings_dialog import SettingsDialog
 from history_dialog import HistoryDialog
 from database import HabitDatabase
 from app.llm.llm_router import build_default_router
+from workspace_redesign import ModernWorkspaceWindow
 
 logging.basicConfig(
     level=logging.INFO,
@@ -1766,7 +1767,7 @@ class MainController(QObject):
     def open_workspace(self, tab: str = "scan", show_all_tabs: bool = False):
         try:
             if not self.workspace_window:
-                self.workspace_window = UnifiedWorkspaceWindow(self)
+                self.workspace_window = ModernWorkspaceWindow(self)
                 self.workspace_window.destroyed.connect(lambda *_args: setattr(self, "workspace_window", None))
             if show_all_tabs:
                 self.workspace_window.open_all_tabs(tab)

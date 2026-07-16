@@ -1,2 +1,33 @@
-# Created by pytest automatically.
-*
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Build output
+build/
+dist/
+*.spec
+
+# Runtime and local user data
+config.ini
+config.json
+.autosorter_user_initialized
+install_meta.json
+autosorter_habits.db
+*.db-journal
+*.log
+
+# IDE and OS files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Design verification captures
+design-qa-*.png
+design-qa.md
