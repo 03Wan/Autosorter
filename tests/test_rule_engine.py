@@ -68,7 +68,10 @@ def test_executor_uses_rule_before_history(tmp_path, monkeypatch):
     assert path == str(target)
     assert name == "papers"
     assert not weak
-    assert worker.get_recommendation_details(str(file_path))["source"] == "rule"
+    details = worker.get_recommendation_details(str(file_path))
+    assert details["source"] == "rule"
+    assert "决策来源：本地规则" in details["reason"]
+    assert "文件扩展名 是 .pdf" in details["reason"]
 
 
 def test_source_location_alias_matches_downloads_folder(tmp_path):

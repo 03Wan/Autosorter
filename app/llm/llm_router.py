@@ -15,10 +15,11 @@ YOUR_API_KEY = "YOUR_API_KEY"
 # 固化 System Prompt：告诉模型它在 Autosorter 中的职责与输出约束
 SYSTEM_PROMPT = (
 	"你是一个文件分类助手。"
-	"根据用户提供的文件名和后缀，结合用户常用的文件夹列表，"
-	"返回最合适的一个文件夹名称。"
-	"如果都不匹配，返回‘混沌收集箱’。"
-	"输出必须仅包含文件夹名称本身，不要输出解释、标点或额外文本。"
+	"只能根据用户实际提供的文件名和可选正文片段判断，不得臆测未提供的内容。"
+	"结合用户常用文件夹列表返回最合适的一个文件夹；如果都不匹配，使用‘混沌收集箱’。"
+	"输出严格的 JSON 对象，字段为 folder、reason、confidence。"
+	"folder 必须来自候选文件夹或为‘混沌收集箱’；reason 应简短说明实际依据；"
+	"confidence 是 0 到 100 的整数。不要输出 Markdown 或额外文本。"
 )
 
 
@@ -120,7 +121,7 @@ class LLMRouter:
 			f"用户常用文件夹: {folders}\n"
 			+ (f"用户已授权发送的本地提取片段:\n{excerpt}\n" if excerpt else "")
 			+
-			"请只返回一个最合适的文件夹名称。"
+			("请基于文件名和正文片段判断。" if excerpt else "当前没有正文片段，只能基于文件名判断。")
 		)
 		return [
 			{"role": "system", "content": SYSTEM_PROMPT},
@@ -138,29 +139,56 @@ class LLMRouter:
 		同步分类（可用于后台线程内部）。
 		任意异常都会兜底返回“混沌收集箱”。
 		"""
+		return self.classify_file_details(file_name, user_folders, model, content_excerpt)["folder"]
+
+	def classify_file_details(
+		self,
+		file_name: str,
+		user_folders: list[str],
+		model: Optional[str] = None,
+		content_excerpt: str = "",
+	) -> dict:
+		"""返回可解释的结构化分类结果，并兼容旧模型的纯文件夹名响应。"""
+		scope = "文件名与正文片段" if content_excerpt else "仅文件名"
+		fallback = {
+			"ok": False,
+			"folder": "混沌收集箱",
+			"reason": f"模型未能基于{scope}给出可靠分类",
+			"confidence": 0,
+			"evidence_scope": scope,
+		}
 		try:
 			if not file_name:
-				return "混沌收集箱"
-
-			messages = self._build_messages(
-				file_name=file_name,
-				user_folders=user_folders,
-				content_excerpt=content_excerpt,
-			)
-			raw = self.client.chat_completion(messages=messages, model=model)
-
-			# 仅取首行，避免模型附带多余内容
-			folder = raw.splitlines()[0].strip().strip("` ")
-			if not folder:
-				return "混沌收集箱"
-
-			# 如果模型返回不在常用列表中，且不是兜底箱，则统一降级
-			if user_folders and folder not in user_folders and folder != "混沌收集箱":
-				return "混沌收集箱"
-			return folder
+				return fallback
+			raw = self.client.chat_completion(
+				messages=self._build_messages(file_name, user_folders, content_excerpt),
+				model=model,
+			).strip()
+			cleaned = raw.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+			try:
+				parsed = json.loads(cleaned)
+			except json.JSONDecodeError:
+				parsed = {"folder": raw.splitlines()[0].strip().strip("` ")}
+			if not isinstance(parsed, dict):
+				return fallback
+			folder = str(parsed.get("folder") or "").strip()
+			if not folder or (user_folders and folder not in user_folders and folder != "混沌收集箱"):
+				return fallback
+			reason = str(parsed.get("reason") or f"模型基于{scope}选择该目录").strip()[:240]
+			try:
+				confidence = max(0, min(100, int(round(float(parsed.get("confidence", 50))))))
+			except (TypeError, ValueError):
+				confidence = 50
+			return {
+				"ok": True,
+				"folder": folder,
+				"reason": reason,
+				"confidence": confidence,
+				"evidence_scope": scope,
+			}
 		except Exception as exc:
 			logger.exception("LLM 分类失败，降级混沌收集箱: %s", exc)
-			return "混沌收集箱"
+			return fallback
 
 	def classify_file_async(
 		self,
@@ -174,6 +202,27 @@ class LLMRouter:
 		UI 层可以直接拿 Future，不会阻塞主线程。
 		"""
 		return self._executor.submit(self.classify_file, file_name, user_folders, model, content_excerpt)
+
+	def classify_file_details_async_with_callback(
+		self,
+		file_name: str,
+		user_folders: list[str],
+		callback: Callable[[dict], None],
+		model: Optional[str] = None,
+		content_excerpt: str = "",
+	) -> Future:
+		future = self._executor.submit(
+			self.classify_file_details, file_name, user_folders, model, content_excerpt
+		)
+
+		def _on_done(fut: Future):
+			try:
+				callback(fut.result())
+			except Exception as exc:
+				logger.exception("LLM 结构化分类回调失败: %s", exc)
+
+		future.add_done_callback(_on_done)
+		return future
 
 	def classify_file_async_with_callback(
 		self,

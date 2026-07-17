@@ -39,13 +39,13 @@ ROLE_GROUP = ROLE_RULE_INDEX + 1
 
 DEFAULT_RULES = [
     {
-        "name": "PDF → 文档/论文",
+        "name": "PDF → PDF 文档",
         "group": "文件类型",
         "field": "文件扩展名",
         "operator": "是",
         "value": ".pdf",
         "action": "移动到",
-        "target": str(Path.home() / "Documents" / "论文"),
+        "target": str(Path.home() / "Documents" / "PDF文档"),
         "enabled": True,
         "stats": {"hits": 0, "last_run": None},
         "status": "正常",

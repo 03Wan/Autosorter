@@ -35,7 +35,7 @@ def test_initial_rules_seed_only_when_the_setting_is_missing():
     assert did_seed
     assert seeded
     targets = {rule["name"]: rule["target"] for rule in seeded}
-    assert targets["PDF → 文档/论文"] == r"D:\用户文档\论文"
+    assert targets["PDF → PDF 文档"] == r"D:\用户文档\PDF文档"
     assert targets["图片 → 图片/手机照片"] == r"E:\照片库\手机照片"
     assert targets["视频 → 媒体/视频"] == r"F:\视频库"
 

@@ -1,5 +1,7 @@
 import os
 import threading
+import ctypes
+import ctypes.wintypes
 from collections import defaultdict
 from typing import Optional
 
@@ -87,6 +89,8 @@ class ModernWorkspaceWindow(QDialog):
         self._backdrop = WindowsBackdropManager()
         self._icons = FluentIconProvider(self.style())
         self._compact_layout = False
+        self._manual_maximized = False
+        self._normal_geometry = None
         runtime = self.controller.runtime_config if isinstance(self.controller.runtime_config, dict) else {}
         content_config = runtime.get("content", {})
         content_config = content_config if isinstance(content_config, dict) else {}
@@ -110,8 +114,8 @@ class ModernWorkspaceWindow(QDialog):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setAutoFillBackground(True)
-        self.resize(1440, 1024)
-        self.setMinimumSize(1120, 720)
+        self.resize(1280, 820)
+        self.setMinimumSize(960, 640)
         icon_path = get_app_icon_path()
         if icon_path:
             self.setWindowIcon(QIcon(icon_path))
@@ -426,6 +430,11 @@ class ModernWorkspaceWindow(QDialog):
         self.preview_reason.setObjectName("fieldValue")
         self.preview_reason.setWordWrap(True)
         details.addWidget(self.preview_reason)
+        self.ai_button = QPushButton("请求 AI 分析")
+        self.ai_button.setObjectName("secondaryButton")
+        self.ai_button.setToolTip("仅在点击后调用已配置的模型服务；是否发送正文由设置中的云端增强开关决定")
+        self.ai_button.clicked.connect(self._request_ai_analysis)
+        details.addWidget(self.ai_button)
 
         details.addWidget(self._field_label("内容理解"))
         self.preview_content = QLabel("选择文件后在本机分析")
@@ -686,13 +695,16 @@ class ModernWorkspaceWindow(QDialog):
         details = self.controller.executor.get_recommendation_details(path)
         confidence = details.get("confidence")
         reason = details.get("reason") or "暂无推荐依据"
+        self.ai_button.setEnabled(True)
+        self.ai_button.setText("请求 AI 分析")
 
         self.preview_name.setText(os.path.basename(path))
         self.preview_path.setText(path)
         self.preview_target.setText(target)
         self.preview_reason.setText(reason)
         if confidence is None:
-            self.preview_confidence_text.setText("暂无可靠数据")
+            label = "规则确定命中" if details.get("source") == "rule" else "尚未评估"
+            self.preview_confidence_text.setText(label)
             self.preview_confidence.setValue(0)
         else:
             self.preview_confidence_text.setText(f"{confidence}%")
@@ -745,10 +757,57 @@ class ModernWorkspaceWindow(QDialog):
         self.preview_path.setText("—")
         self.preview_target.setText("—")
         self.preview_reason.setText("等待选择文件")
+        self.ai_button.setEnabled(False)
+        self.ai_button.setText("请求 AI 分析")
         self.preview_content.setText("选择文件后在本机分析")
         self.preview_confidence_text.setText("—")
         self.preview_confidence.setValue(0)
         self.target_combo.clear()
+
+    def _request_ai_analysis(self) -> None:
+        row = self._selected_row()
+        if row < 0:
+            return
+        path = self.file_table.item(row, 0).data(ROLE_PATH)
+        self.ai_button.setEnabled(False)
+        self.ai_button.setText("AI 分析中…")
+        ok, message = self.controller.request_workspace_llm_recommendation(path)
+        self.preview_reason.setText(message)
+        if not ok:
+            self.ai_button.setEnabled(True)
+            self.ai_button.setText("请求 AI 分析")
+
+    def apply_ai_recommendation(self, path: str, result: object) -> None:
+        """在 Qt 主线程中把 AI 结果应用到当前选中文件。"""
+        row = self._selected_row()
+        if row < 0:
+            return
+        item = self.file_table.item(row, 0)
+        if not item or os.path.normcase(str(item.data(ROLE_PATH))) != os.path.normcase(path):
+            return
+        self.ai_button.setEnabled(True)
+        self.ai_button.setText("AI 重新分析")
+        if not isinstance(result, dict) or not result.get("ok"):
+            reason = result.get("reason") if isinstance(result, dict) else "AI 返回格式无效"
+            self.preview_reason.setText(str(reason or "AI 未能给出可靠建议"))
+            self.preview_confidence_text.setText("分析失败")
+            self.preview_confidence.setValue(0)
+            return
+
+        folder = str(result.get("folder") or "混沌收集箱").strip()
+        target = os.path.join(self.controller.target_dir, folder)
+        reason = str(result.get("reason") or "未提供判断依据").strip()
+        scope = str(result.get("evidence_scope") or "未说明").strip()
+        confidence = max(0, min(100, int(result.get("confidence") or 0)))
+        self.preview_reason.setText(f"决策来源：AI\n证据范围：{scope}\n判断依据：{reason}")
+        self.preview_confidence_text.setText(f"{confidence}%")
+        self.preview_confidence.setValue(confidence)
+
+        index = self.target_combo.findData(target)
+        if index < 0:
+            self.target_combo.addItem(folder, target)
+            index = self.target_combo.count() - 1
+        self.target_combo.setCurrentIndex(index)
 
     def _target_combo_changed(self, index: int):
         row = self._selected_row()
@@ -992,7 +1051,9 @@ class ModernWorkspaceWindow(QDialog):
             button.setIcon(self._icons.icon(key if key != "scan" else "pending", icon_color))
         self.theme_button.setIcon(self._icons.icon("theme", icon_color))
         self.min_button.setIcon(self._icons.icon("minimize", icon_color, 18))
-        self.max_button.setIcon(self._icons.icon("restore" if self.isMaximized() else "maximize", icon_color, 18))
+        is_maximized = self.isMaximized() or self._manual_maximized
+        self.max_button.setIcon(self._icons.icon("restore" if is_maximized else "maximize", icon_color, 18))
+        self.max_button.setToolTip("还原" if is_maximized else "最大化")
         self.close_button.setIcon(self._icons.icon("close", icon_color, 18))
         self._backdrop.apply(self, dark)
         self.theme_menu.setStyleSheet(
@@ -1187,19 +1248,61 @@ class ModernWorkspaceWindow(QDialog):
         if not screen:
             return
         geo = screen.availableGeometry()
-        if self.width() > geo.width() or self.height() > geo.height():
-            self.resize(
-                max(self.minimumWidth(), min(self.width(), geo.width())),
-                max(self.minimumHeight(), min(self.height(), geo.height())),
-            )
+        # 首次打开保留可见桌面边距，避免看起来像不可调整的全屏窗口。
+        max_width = max(self.minimumWidth(), int(geo.width() * 0.90))
+        max_height = max(self.minimumHeight(), int(geo.height() * 0.90))
+        self.resize(min(self.width(), max_width), min(self.height(), max_height))
         self.move(geo.center() - self.rect().center())
 
     def _toggle_max_restore(self):
-        if self.isMaximized():
+        if self._manual_maximized or self.isMaximized():
             self.showNormal()
+            if self._normal_geometry is not None:
+                self.setGeometry(self._normal_geometry)
+            self._manual_maximized = False
         else:
-            self.showMaximized()
+            self._normal_geometry = self.geometry()
+            screen = QApplication.screenAt(self.frameGeometry().center()) or QApplication.primaryScreen()
+            if screen:
+                # Frameless 窗口的 showMaximized 在部分 Windows 环境会覆盖任务栏。
+                # 使用 availableGeometry 明确限制在桌面工作区内。
+                self.setGeometry(screen.availableGeometry())
+                self._manual_maximized = True
         self.refresh_theme()
+
+    def nativeEvent(self, event_type, message):
+        """为 Windows 无边框工作台恢复系统级边缘/角落拖拽缩放。"""
+        if os.name == "nt" and not self._manual_maximized and not self.isMaximized():
+            try:
+                msg = ctypes.wintypes.MSG.from_address(int(message))
+                if msg.message == 0x0084:  # WM_NCHITTEST
+                    x = ctypes.c_short(msg.lParam & 0xFFFF).value
+                    y = ctypes.c_short((msg.lParam >> 16) & 0xFFFF).value
+                    rect = self.frameGeometry()
+                    border = max(6, round(8 * self.devicePixelRatioF()))
+                    left = x < rect.left() + border
+                    right = x >= rect.right() - border
+                    top = y < rect.top() + border
+                    bottom = y >= rect.bottom() - border
+                    if top and left:
+                        return True, 13  # HTTOPLEFT
+                    if top and right:
+                        return True, 14  # HTTOPRIGHT
+                    if bottom and left:
+                        return True, 16  # HTBOTTOMLEFT
+                    if bottom and right:
+                        return True, 17  # HTBOTTOMRIGHT
+                    if left:
+                        return True, 10  # HTLEFT
+                    if right:
+                        return True, 11  # HTRIGHT
+                    if top:
+                        return True, 12  # HTTOP
+                    if bottom:
+                        return True, 15  # HTBOTTOM
+            except (AttributeError, TypeError, ValueError, OSError):
+                pass
+        return super().nativeEvent(event_type, message)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -1224,7 +1327,7 @@ class ModernWorkspaceWindow(QDialog):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
-        if self._dragging and event.buttons() & Qt.MouseButton.LeftButton and not self.isMaximized():
+        if self._dragging and event.buttons() & Qt.MouseButton.LeftButton and not self.isMaximized() and not self._manual_maximized:
             self.move(event.globalPosition().toPoint() - self._drag_offset)
         super().mouseMoveEvent(event)
 

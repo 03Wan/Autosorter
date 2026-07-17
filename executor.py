@@ -217,11 +217,19 @@ class FileExecutor:
         rec_path, rec_name, weak = self.get_recommendation_with_confidence(file_path)
         matched_rule = first_match(file_path, self.rules)
         if matched_rule and matched_rule.action == "移动到" and matched_rule.target:
+            rule = self.rules[matched_rule.rule_index]
+            conditions = rule.get("conditions") or [
+                {"field": rule.get("field"), "operator": rule.get("operator"), "value": rule.get("value")}
+            ]
+            evidence = "；".join(
+                f"{condition.get('field')} {condition.get('operator')} {condition.get('value')}"
+                for condition in conditions if condition.get("field")
+            )
             return {
                 "path": rec_path,
                 "name": rec_name,
                 "source": "rule",
-                "reason": f"匹配规则：{matched_rule.rule_name}",
+                "reason": f"决策来源：本地规则\n命中条件：{evidence}\n执行规则：{matched_rule.rule_name}",
                 "confidence": None,
                 "weak": False,
             }
@@ -231,7 +239,7 @@ class FileExecutor:
                 "path": rec_path,
                 "name": rec_name,
                 "source": "history",
-                "reason": f"根据 {total_hit} 次历史操作",
+                "reason": f"决策来源：历史习惯\n统计依据：同类扩展名共 {total_hit} 次操作，其中 {top_hit} 次选择该目录",
                 "confidence": int(round((top_hit / total_hit) * 100)),
                 "weak": weak,
             }
@@ -239,7 +247,7 @@ class FileExecutor:
             "path": rec_path,
             "name": rec_name,
             "source": "extension",
-            "reason": "根据文件扩展名提供的本地建议",
+            "reason": f"决策来源：扩展名兜底\n命中条件：文件扩展名为 {os.path.splitext(file_path)[1].lower() or '无后缀'}\n尚未验证文件正文内容",
             "confidence": None,
             "weak": True,
         }

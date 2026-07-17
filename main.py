@@ -351,7 +351,7 @@ def _default_rules_for_known_folders(known_folders: dict[str, str]) -> list[dict
     pictures = known_folders.get("Pictures") or str(Path.home() / "Pictures")
     videos = known_folders.get("Videos") or str(Path.home() / "Videos")
     target_by_rule_name = {
-        "PDF → 文档/论文": os.path.join(documents, "论文"),
+        "PDF → PDF 文档": os.path.join(documents, "PDF文档"),
         "Word → 文档/工作": os.path.join(documents, "工作"),
         "Excel → 财务/报表": os.path.join(documents, "财务", "报表"),
         "图片 → 图片/手机照片": os.path.join(pictures, "手机照片"),
@@ -508,6 +508,7 @@ def apply_runtime_startup_preferences(controller, runtime_config: dict):
 class FileReadySignaler(QObject):
     file_ready = pyqtSignal(str)
     llm_recommendation_ready = pyqtSignal(object, str)
+    llm_preview_ready = pyqtSignal(str, object)
     update_check_finished = pyqtSignal(object, bool, str)
     update_download_finished = pyqtSignal(object, str, str)
     scan_finished = pyqtSignal(list, str, str)
@@ -1408,6 +1409,7 @@ class MainController(QObject):
         self.signaler = FileReadySignaler()
         self.signaler.file_ready.connect(self.on_file_arrived_in_main_thread)
         self.signaler.llm_recommendation_ready.connect(self._apply_llm_recommendation)
+        self.signaler.llm_preview_ready.connect(self._apply_workspace_llm_recommendation)
         self.signaler.update_check_finished.connect(self._on_update_check_finished)
         self.signaler.update_download_finished.connect(self._on_update_download_finished)
         self.signaler.scan_finished.connect(self._on_scan_finished)
@@ -2327,6 +2329,51 @@ class MainController(QObject):
                 self.signaler.llm_recommendation_ready.emit(toast, "混沌收集箱")
 
         threading.Thread(target=_submit, name="llm-content-preview", daemon=True).start()
+
+    def request_workspace_llm_recommendation(self, file_path: str) -> tuple[bool, str]:
+        """从整理预览显式请求 AI；返回是否成功提交以及用户可见状态。"""
+        if not self.llm_router:
+            return False, "AI 服务未启用，请先在设置中配置 API Key"
+        llm_cfg = self.runtime_config.get("llm", {}) if isinstance(self.runtime_config, dict) else {}
+        api_key = (llm_cfg.get("api_key", "") if isinstance(llm_cfg, dict) else "").strip()
+        if not api_key or api_key == "YOUR_API_KEY":
+            return False, "未配置有效 API Key，请先在设置中填写"
+        if not file_path or not os.path.isfile(file_path):
+            return False, "文件已不存在，无法进行 AI 分析"
+
+        folder_candidates = self.executor.get_llm_folder_candidates() or ["技术代码", "实证数据", "财务票据"]
+        content_cfg = self.runtime_config.get("content", {}) if isinstance(self.runtime_config, dict) else {}
+        content_cfg = content_cfg if isinstance(content_cfg, dict) else {}
+        cloud_content_enabled = bool(content_cfg.get("cloud_enabled", False))
+
+        def _on_done(result: dict) -> None:
+            self.signaler.llm_preview_ready.emit(file_path, result)
+
+        def _submit() -> None:
+            try:
+                excerpt = ""
+                if cloud_content_enabled:
+                    extractor = ContentExtractorRegistry(ocr_enabled=bool(content_cfg.get("ocr_enabled", True)))
+                    extracted = extractor.extract(file_path)
+                    if not extracted.error:
+                        excerpt = cloud_payload(extracted)["text_excerpt"]
+                self.llm_router.classify_file_details_async_with_callback(
+                    file_name=os.path.basename(file_path),
+                    user_folders=folder_candidates,
+                    callback=_on_done,
+                    content_excerpt=excerpt,
+                )
+            except Exception as exc:
+                logging.error(f"提交整理预览 AI 请求失败: {exc}")
+                _on_done({"ok": False, "reason": "AI 请求失败，请稍后重试", "confidence": 0})
+
+        threading.Thread(target=_submit, name="llm-workspace-preview", daemon=True).start()
+        scope = "文件名和正文片段" if cloud_content_enabled else "文件名"
+        return True, f"正在请求 AI 根据{scope}分析…"
+
+    def _apply_workspace_llm_recommendation(self, file_path: str, result: object) -> None:
+        if self.workspace_window and hasattr(self.workspace_window, "apply_ai_recommendation"):
+            self.workspace_window.apply_ai_recommendation(file_path, result)
 
     def _apply_llm_recommendation(self, toast: ToastNotification, folder_name: str):
         """Apply a worker result on the Qt main thread via a queued signal."""
