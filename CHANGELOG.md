@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.0.3 — 2026-07-18
+
+### Fixed
+
+- Repeatedly launching Autosorter now restores the existing background window reliably.
+- Single-instance locks and window wake-up signals now use the stable user-data directory instead of an environment-dependent temporary directory.
+
 ## v2.0.2 — 2026-07-18
 
 ### Fixed

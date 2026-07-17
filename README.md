@@ -10,7 +10,7 @@
 ![Python](https://img.shields.io/badge/python-3.10%2B-green.svg)
 ![UI](https://img.shields.io/badge/UI-PyQt6-orange.svg)
 
-当前版本：v2.0.2
+当前版本：v2.0.3
 
 Autosorter 是一款桌面文件整理助手。当前正式支持范围是 Windows 10/11；macOS 和 Linux 仍属于实验性兼容范围。
 它的目标不是“替你手动整理一次”，而是持续把文件流转变成一个可监控、可推荐、可撤销、可回滚的工作流。

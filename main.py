@@ -16,7 +16,7 @@ import requests
 
 from PyQt6.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QStyle, QDialog, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTabWidget, QPushButton, QTabBar, QMessageBox
 from PyQt6.QtGui import QAction, QIcon
-from PyQt6.QtCore import Qt, QObject, pyqtSignal, QTimer, QLockFile, QDir, QPoint, QSize, QEvent, QRect
+from PyQt6.QtCore import Qt, QObject, pyqtSignal, QTimer, QLockFile, QPoint, QSize, QEvent, QRect
 
 import config as cfg
 from logging_setup import configure_logging
@@ -52,7 +52,7 @@ from content_intelligence import ContentExtractorRegistry, cloud_payload
 
 configure_logging(cfg.get_app_data_dir(), console=not getattr(sys, "frozen", False))
 
-APP_VERSION = "2.0.2"
+APP_VERSION = "2.0.3"
 UPDATE_CHECK_DELAY_MS = 8000
 
 
@@ -102,7 +102,8 @@ def _runtime_base_dir() -> str:
 
 RUNTIME_CONFIG_FILE = cfg.get_user_data_file("config.json")
 USER_INIT_MARKER_FILE = cfg.get_user_data_file(".autosorter_user_initialized")
-SHOW_ALL_SIGNAL_FILE = os.path.join(QDir.tempPath(), "Autosorter.show_all.signal")
+INSTANCE_LOCK_FILE = os.path.join(cfg.get_app_data_dir(), "Autosorter.instance.lock")
+SHOW_ALL_SIGNAL_FILE = os.path.join(cfg.get_app_data_dir(), "Autosorter.show_all.signal")
 _user_program_root = os.path.join(
     os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"),
     "Programs",
@@ -295,8 +296,7 @@ def acquire_single_instance_lock() -> bool:
     """防止重复运行：同一用户会话仅允许一个 Autosorter 实例。"""
     global _single_instance_lock
 
-    lock_path = os.path.join(QDir.tempPath(), "Autosorter.instance.lock")
-    lock = QLockFile(lock_path)
+    lock = QLockFile(INSTANCE_LOCK_FILE)
     lock.setStaleLockTime(30_000)
     if not lock.tryLock(100):
         # A hard crash cannot call unlock(). QLockFile verifies the recorded PID
