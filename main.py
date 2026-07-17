@@ -52,7 +52,7 @@ from content_intelligence import ContentExtractorRegistry, cloud_payload
 
 configure_logging(cfg.get_app_data_dir(), console=not getattr(sys, "frozen", False))
 
-APP_VERSION = "2.0.1"
+APP_VERSION = "2.0.2"
 UPDATE_CHECK_DELAY_MS = 8000
 
 
@@ -297,9 +297,12 @@ def acquire_single_instance_lock() -> bool:
 
     lock_path = os.path.join(QDir.tempPath(), "Autosorter.instance.lock")
     lock = QLockFile(lock_path)
-    lock.setStaleLockTime(0)
+    lock.setStaleLockTime(30_000)
     if not lock.tryLock(100):
-        return False
+        # A hard crash cannot call unlock(). QLockFile verifies the recorded PID
+        # before removing a stale file, so a live instance remains protected.
+        if not lock.removeStaleLockFile() or not lock.tryLock(100):
+            return False
 
     _single_instance_lock = lock
     return True

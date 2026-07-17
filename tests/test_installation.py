@@ -76,3 +76,50 @@ def test_protected_runtime_install_directory_falls_back_to_user_programs(tmp_pat
     )
 
     assert target == str(default_target)
+
+
+def test_single_instance_lock_recovers_after_crash(monkeypatch):
+    class FakeLock:
+        attempts = 0
+        stale_timeout = None
+
+        def __init__(self, path):
+            self.path = path
+
+        def setStaleLockTime(self, value):
+            self.stale_timeout = value
+
+        def tryLock(self, timeout):
+            self.attempts += 1
+            return self.attempts == 2
+
+        def removeStaleLockFile(self):
+            return True
+
+    fake = FakeLock("unused")
+    monkeypatch.setattr(main, "QLockFile", lambda _path: fake)
+    monkeypatch.setattr(main.QDir, "tempPath", lambda: "temp")
+    monkeypatch.setattr(main, "_single_instance_lock", None)
+
+    assert main.acquire_single_instance_lock()
+    assert fake.stale_timeout == 30_000
+    assert fake.attempts == 2
+    assert main._single_instance_lock is fake
+
+
+def test_single_instance_lock_keeps_live_instance_protected(monkeypatch):
+    class FakeLock:
+        def setStaleLockTime(self, value):
+            pass
+
+        def tryLock(self, timeout):
+            return False
+
+        def removeStaleLockFile(self):
+            return False
+
+    monkeypatch.setattr(main, "QLockFile", lambda _path: FakeLock())
+    monkeypatch.setattr(main.QDir, "tempPath", lambda: "temp")
+    monkeypatch.setattr(main, "_single_instance_lock", None)
+
+    assert not main.acquire_single_instance_lock()

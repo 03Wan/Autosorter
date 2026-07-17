@@ -1,11 +1,9 @@
 import os
 import threading
-import ctypes
-import ctypes.wintypes
 from collections import defaultdict
 from typing import Optional
 
-from PyQt6.QtCore import Qt, QPoint, QSize, QFileInfo, QTimer, pyqtSignal
+from PyQt6.QtCore import Qt, QEvent, QPoint, QSize, QFileInfo, QTimer, pyqtSignal
 from PyQt6.QtGui import QIcon, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
@@ -99,6 +97,9 @@ class ModernWorkspaceWindow(QDialog):
         )
         self.content_ready.connect(self._on_content_ready)
         self._build_ui()
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
         self._populate_files()
         self._update_subtitle()
         self.refresh_theme()
@@ -1270,39 +1271,36 @@ class ModernWorkspaceWindow(QDialog):
                 self._manual_maximized = True
         self.refresh_theme()
 
-    def nativeEvent(self, event_type, message):
-        """为 Windows 无边框工作台恢复系统级边缘/角落拖拽缩放。"""
-        if os.name == "nt" and not self._manual_maximized and not self.isMaximized():
-            try:
-                msg = ctypes.wintypes.MSG.from_address(int(message))
-                if msg.message == 0x0084:  # WM_NCHITTEST
-                    x = ctypes.c_short(msg.lParam & 0xFFFF).value
-                    y = ctypes.c_short((msg.lParam >> 16) & 0xFFFF).value
-                    rect = self.frameGeometry()
-                    border = max(6, round(8 * self.devicePixelRatioF()))
-                    left = x < rect.left() + border
-                    right = x >= rect.right() - border
-                    top = y < rect.top() + border
-                    bottom = y >= rect.bottom() - border
-                    if top and left:
-                        return True, 13  # HTTOPLEFT
-                    if top and right:
-                        return True, 14  # HTTOPRIGHT
-                    if bottom and left:
-                        return True, 16  # HTBOTTOMLEFT
-                    if bottom and right:
-                        return True, 17  # HTBOTTOMRIGHT
-                    if left:
-                        return True, 10  # HTLEFT
-                    if right:
-                        return True, 11  # HTRIGHT
-                    if top:
-                        return True, 12  # HTTOP
-                    if bottom:
-                        return True, 15  # HTBOTTOM
-            except (AttributeError, TypeError, ValueError, OSError):
-                pass
-        return super().nativeEvent(event_type, message)
+    def _resize_edges_at(self, global_position: QPoint):
+        """Return Qt resize edges near the window border without touching native pointers."""
+        if self._manual_maximized or self.isMaximized():
+            return None
+        position = self.mapFromGlobal(global_position)
+        border = max(6, round(8 * self.devicePixelRatioF()))
+        edges = Qt.Edge(0)
+        if position.x() < border:
+            edges |= Qt.Edge.LeftEdge
+        elif position.x() >= self.width() - border:
+            edges |= Qt.Edge.RightEdge
+        if position.y() < border:
+            edges |= Qt.Edge.TopEdge
+        elif position.y() >= self.height() - border:
+            edges |= Qt.Edge.BottomEdge
+        return edges if edges else None
+
+    def eventFilter(self, watched, event):
+        """Use Qt's supported system-resize API for every child along the outer border."""
+        if (
+            event.type() == QEvent.Type.MouseButtonPress
+            and event.button() == Qt.MouseButton.LeftButton
+            and isinstance(watched, QWidget)
+            and watched.window() is self
+        ):
+            edges = self._resize_edges_at(event.globalPosition().toPoint())
+            handle = self.windowHandle()
+            if edges and handle is not None and handle.startSystemResize(edges):
+                return True
+        return super().eventFilter(watched, event)
 
     def showEvent(self, event):
         super().showEvent(event)

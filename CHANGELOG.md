@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.0.2 — 2026-07-18
+
+### Fixed
+
+- Replaced unsafe Windows native-message pointer handling with Qt's supported system-resize API, preventing a `QtCore.pyd` access-violation crash during workspace startup.
+- Single-instance startup now detects and removes stale lock files left by a hard crash while continuing to protect a live Autosorter process.
+
 ## v2.0.1 — 2026-07-18
 
 ### Fixed
