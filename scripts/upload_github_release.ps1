@@ -23,9 +23,11 @@ if ([string]::IsNullOrWhiteSpace($Title)) {
     $Title = $Tag
 }
 
-$releaseArgs = @("release", "view", $Tag, "--repo", "03Wan/Autosorter")
-& gh @releaseArgs *> $null
-$releaseExists = $LASTEXITCODE -eq 0
+$releaseTags = @(& gh release list --repo "03Wan/Autosorter" --limit 100 --json tagName --jq '.[] | .tagName')
+if ($LASTEXITCODE -ne 0) {
+    throw "Unable to query GitHub Releases."
+}
+$releaseExists = $releaseTags -contains $Tag
 
 if (-not $releaseExists) {
     $createArgs = @("release", "create", $Tag, "--repo", "03Wan/Autosorter", "--title", $Title)
