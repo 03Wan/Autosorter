@@ -1,5 +1,17 @@
 # Changelog
 
+## v2.0.1 — 2026-07-18
+
+### Fixed
+
+- The frameless workspace now opens within the usable desktop area, maximizes without covering the taskbar, and supports edge and corner resizing.
+- Recommendation evidence now reports the actual rule condition, history statistics, or extension fallback rather than only a rule name.
+
+### Changed
+
+- Added an explicit AI analysis action in the workspace preview. AI results now include the selected folder, evidence scope, reason, and confidence.
+- New default PDF rules classify into a generic PDF document folder; a PDF is no longer presented as a paper without content evidence.
+
 ## v2.0.0 — 2026-07-17
 
 ### Added

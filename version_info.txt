@@ -1,7 +1,7 @@
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(2, 0, 0, 0),
-    prodvers=(2, 0, 0, 0),
+    filevers=(2, 0, 1, 0),
+    prodvers=(2, 0, 1, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -16,12 +16,12 @@ VSVersionInfo(
         [
           StringStruct('CompanyName', 'Autosorter By Bo Wang'),
           StringStruct('FileDescription', 'Autosorter 智能文件整理工具'),
-          StringStruct('FileVersion', '2.0.0'),
+          StringStruct('FileVersion', '2.0.1'),
           StringStruct('InternalName', 'Autosorter'),
           StringStruct('LegalCopyright', 'Copyright (c) 2026 Autosorter By Bo Wang'),
           StringStruct('OriginalFilename', 'Autosorter.exe'),
           StringStruct('ProductName', 'Autosorter'),
-          StringStruct('ProductVersion', '2.0.0')
+          StringStruct('ProductVersion', '2.0.1')
         ]
       )
     ]),

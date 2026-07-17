@@ -52,7 +52,7 @@ from content_intelligence import ContentExtractorRegistry, cloud_payload
 
 configure_logging(cfg.get_app_data_dir(), console=not getattr(sys, "frozen", False))
 
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.0.1"
 UPDATE_CHECK_DELAY_MS = 8000
 
 
