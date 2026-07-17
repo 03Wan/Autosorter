@@ -1,5 +1,6 @@
 import argparse
 import hashlib
+import importlib.util
 import importlib.metadata as metadata
 import os
 import shutil
@@ -16,7 +17,10 @@ APP_ICON = ROOT / "app.ico"
 MAIN_FILE = ROOT / "main.py"
 PROVIDERS_FILE = ROOT / "config" / "llm_providers.json"
 VERSION_FILE = ROOT / "version_info.txt"
-RUNTIME_DISTRIBUTIONS = ("PyQt6", "Send2Trash", "watchdog", "requests", "keyring")
+RUNTIME_DISTRIBUTIONS = (
+    "PyQt6", "Send2Trash", "watchdog", "requests", "keyring",
+    "pypdf", "Pillow", "rapidocr", "onnxruntime", "PyMuPDF",
+)
 
 
 def run(cmd: list[str], cwd: Path) -> None:
@@ -45,6 +49,10 @@ def clean_build_artifacts() -> None:
 
 def pyinstaller_command() -> list[str]:
     data_sep = ";" if os.name == "nt" else ":"
+    rapidocr_spec = importlib.util.find_spec("rapidocr")
+    if rapidocr_spec is None or not rapidocr_spec.submodule_search_locations:
+        raise FileNotFoundError("未安装 RapidOCR，无法打包离线 OCR 模型")
+    rapidocr_root = Path(next(iter(rapidocr_spec.submodule_search_locations)))
     command = [
         sys.executable,
         "-m",
@@ -63,9 +71,25 @@ def pyinstaller_command() -> list[str]:
         f"{ROOT / 'assets'}{data_sep}assets",
         "--add-data",
         f"{PROVIDERS_FILE}{data_sep}config",
+        "--add-data",
+        f"{rapidocr_root / 'config.yaml'}{data_sep}rapidocr",
+        "--add-data",
+        f"{rapidocr_root / 'default_models.yaml'}{data_sep}rapidocr",
+        "--add-data",
+        f"{rapidocr_root / 'models'}{data_sep}rapidocr/models",
     ]
     if os.name == "nt":
         command.extend(["--version-file", str(VERSION_FILE)])
+    # RapidOCR exposes several optional inference engines. Autosorter uses ONNX
+    # Runtime only; excluding the others avoids bundling gigabytes of unrelated
+    # ML frameworks and prevents their DLL hooks from destabilising the build.
+    for optional_backend in (
+        "torch", "torchvision", "transformers", "openvino",
+        "paddle", "paddleocr", "tensorflow", "keras",
+        "rapidocr.inference_engine.pytorch",
+        "rapidocr.inference_engine.openvino",
+    ):
+        command.extend(["--exclude-module", optional_backend])
     command.append(str(MAIN_FILE))
     return command
 

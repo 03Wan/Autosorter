@@ -10,7 +10,7 @@
 ![Python](https://img.shields.io/badge/python-3.10%2B-green.svg)
 ![UI](https://img.shields.io/badge/UI-PyQt6-orange.svg)
 
-当前版本：v1.5.0
+当前版本：v2.0.0
 
 Autosorter 是一款桌面文件整理助手。当前正式支持范围是 Windows 10/11；macOS 和 Linux 仍属于实验性兼容范围。
 它的目标不是“替你手动整理一次”，而是持续把文件流转变成一个可监控、可推荐、可撤销、可回滚的工作流。
@@ -242,7 +242,7 @@ python release_verify.py --require-signature
 签名与严格验收通过后，可使用 GitHub CLI 创建或更新 Release，并上传程序及 SHA-256 文件：
 
 ```powershell
-.\scripts\upload_github_release.ps1 -Tag 'v1.5.0'
+.\scripts\upload_github_release.ps1 -Tag 'v2.0.0'
 ```
 
 发布脚本固定使用 [`03Wan/Autosorter`](https://github.com/03Wan/Autosorter)，执行前请先运行 `gh auth login`。

@@ -53,3 +53,23 @@ def test_database_creates_consistent_backup(tmp_path):
     assert db.backup(str(backup_path)) == str(backup_path)
     with sqlite3.connect(backup_path) as conn:
         assert conn.execute("SELECT COUNT(*) FROM operations").fetchone()[0] == 1
+
+
+def test_database_schema_v3_persists_only_derived_file_facts(tmp_path):
+    db_path = tmp_path / "history.db"
+    db = HabitDatabase(str(db_path))
+    fact = {
+        "path": str(tmp_path / "report.txt"), "fingerprint": "abc", "size": 3,
+        "modified_ns": 10, "mime_type": "text/plain", "language": "zh-CN",
+        "labels": ["项目"], "summary": "项目摘要", "category": "项目",
+        "confidence": 88, "partial": False, "error": "", "extractor_version": "2.0",
+    }
+
+    assert db.upsert_file_fact(fact)
+    stored = db.get_file_fact(fact["path"])
+    assert stored["labels"] == ["项目"]
+    assert "text" not in stored
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert {"file_facts", "governance_findings", "automation_runs", "automation_run_items"} <= tables

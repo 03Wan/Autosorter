@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import base64
 import datetime
+import uuid
 from glob import glob
 from dataclasses import dataclass
 from send2trash import send2trash
@@ -11,6 +12,7 @@ from send2trash import send2trash
 from database import HabitDatabase
 from rule_engine import first_match, validate_rules
 from watcher import mark_path_as_processed
+from automation import ExecutionPlan, validate_plan_item
 
 logging.basicConfig(
     level=logging.INFO,
@@ -596,6 +598,56 @@ if ($ok -or (Test-Path $target)) {{ Write-Output 'OK' }} else {{ Write-Output 'M
         if deleted_pairs:
             self._push_history(ActionRecord(action_type="delete", items=deleted_pairs))
         return len(deleted_pairs)
+
+    def execute_plan(self, plan: ExecutionPlan, *, mode: str = "approval") -> MoveResult:
+        """Execute an already-previewed immutable plan without overwriting targets."""
+        result = MoveResult(requested=len(plan.items))
+        moved_pairs: list[tuple[str, str, int]] = []
+        batch_id = str(uuid.uuid4())
+        run_id = self.db.create_automation_run(plan.rule_id, mode, len(plan.items))
+        for item in plan.items:
+            if not validate_plan_item(item):
+                result.skipped.append(item.source)
+                self.db.record_automation_item(run_id, item.source, item.target, "skipped", "文件在预演后发生变化")
+                continue
+            if os.path.normcase(os.path.abspath(item.source)) == os.path.normcase(os.path.abspath(item.target)):
+                result.skipped.append(item.source)
+                self.db.record_automation_item(run_id, item.source, item.target, "skipped", "无文件变更动作")
+                continue
+            if os.path.exists(item.target):
+                result.failed.append(item.source)
+                self.db.record_automation_item(run_id, item.source, item.target, "failed", "目标已存在")
+                continue
+            try:
+                os.makedirs(os.path.dirname(item.target), exist_ok=True)
+                shutil.move(item.source, item.target)
+                mark_path_as_processed(item.target)
+                operation_id = self.db.record_operation(
+                    item.source,
+                    item.target,
+                    "move",
+                    batch_id=batch_id,
+                    rule_id=item.rule_id,
+                    plan_summary="; ".join(item.reasons),
+                )
+                if not operation_id:
+                    shutil.move(item.target, item.source)
+                    result.failed.append(item.source)
+                    self.db.record_automation_item(run_id, item.source, item.target, "failed", "历史写入失败，已回滚")
+                    continue
+                moved_pairs.append((item.source, item.target, int(operation_id)))
+                result.succeeded.append(item.source)
+                self.db.record_automation_item(run_id, item.source, item.target, "completed", operation_id=int(operation_id))
+            except Exception as exc:
+                logging.error("执行自动化计划失败: %s -> %s: %s", item.source, item.target, exc)
+                result.failed.append(item.source)
+                self.db.record_automation_item(run_id, item.source, item.target, "failed", str(exc))
+        if moved_pairs:
+            self._push_history(ActionRecord(action_type="move", items=moved_pairs))
+        self.last_move_result = result
+        status = "completed" if not result.failed else ("partial" if result.succeeded else "failed")
+        self.db.finish_automation_run(run_id, len(result.succeeded), status)
+        return result
 
     def undo_last_action(self) -> tuple[bool, str]:
         """

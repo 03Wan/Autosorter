@@ -3,6 +3,8 @@ import os
 import logging
 import shutil
 import datetime
+import json
+import uuid
 from pathlib import Path
 from typing import Optional
 
@@ -56,6 +58,11 @@ class HabitDatabase:
             if version < 2:
                 shutil.copy2(db_path, backup_path)
                 logging.info("数据库迁移前备份已创建: %s", backup_path)
+            if version < 3:
+                v3_backup = db_path.with_suffix(db_path.suffix + ".pre-v3.bak")
+                if not v3_backup.exists():
+                    shutil.copy2(db_path, v3_backup)
+                    logging.info("数据库 v3 迁移前备份已创建: %s", v3_backup)
         except (OSError, sqlite3.Error, ValueError) as exc:
             logging.warning("无法创建数据库迁移备份: %s", exc)
 
@@ -95,7 +102,67 @@ class HabitDatabase:
                     cursor.execute("ALTER TABLE operations ADD COLUMN error TEXT")
                 if "undone_at" not in columns:
                     cursor.execute("ALTER TABLE operations ADD COLUMN undone_at DATETIME")
-                cursor.execute("PRAGMA user_version = 2")
+                if "batch_id" not in columns:
+                    cursor.execute("ALTER TABLE operations ADD COLUMN batch_id TEXT")
+                if "rule_id" not in columns:
+                    cursor.execute("ALTER TABLE operations ADD COLUMN rule_id TEXT")
+                if "plan_summary" not in columns:
+                    cursor.execute("ALTER TABLE operations ADD COLUMN plan_summary TEXT")
+                cursor.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS file_facts (
+                        path TEXT PRIMARY KEY,
+                        fingerprint TEXT NOT NULL,
+                        size INTEGER NOT NULL,
+                        modified_ns INTEGER NOT NULL,
+                        mime_type TEXT,
+                        language TEXT,
+                        labels_json TEXT NOT NULL DEFAULT '[]',
+                        summary TEXT,
+                        category TEXT,
+                        confidence INTEGER NOT NULL DEFAULT 0,
+                        partial INTEGER NOT NULL DEFAULT 0,
+                        error TEXT,
+                        extractor_version TEXT,
+                        scanned_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                    );
+                    CREATE TABLE IF NOT EXISTS governance_findings (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        scan_id TEXT NOT NULL,
+                        kind TEXT NOT NULL,
+                        paths_json TEXT NOT NULL,
+                        reclaimable_bytes INTEGER NOT NULL DEFAULT 0,
+                        risk TEXT,
+                        recommendation TEXT,
+                        details_json TEXT NOT NULL DEFAULT '{}',
+                        status TEXT NOT NULL DEFAULT 'open',
+                        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_governance_scan ON governance_findings(scan_id);
+                    CREATE TABLE IF NOT EXISTS automation_runs (
+                        id TEXT PRIMARY KEY,
+                        rule_id TEXT,
+                        mode TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        planned_count INTEGER NOT NULL DEFAULT 0,
+                        completed_count INTEGER NOT NULL DEFAULT 0,
+                        error TEXT,
+                        started_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                        finished_at DATETIME
+                    );
+                    CREATE TABLE IF NOT EXISTS automation_run_items (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        run_id TEXT NOT NULL,
+                        source TEXT NOT NULL,
+                        target TEXT,
+                        status TEXT NOT NULL,
+                        reason TEXT,
+                        operation_id INTEGER,
+                        FOREIGN KEY(run_id) REFERENCES automation_runs(id)
+                    );
+                    """
+                )
+                cursor.execute("PRAGMA user_version = 3")
                 conn.commit()
         except Exception as e:
             logging.error(f"初始化本地习惯数据库失败: {e}")
@@ -251,6 +318,9 @@ class HabitDatabase:
         op_type: str,
         status: str = "completed",
         error: str | None = None,
+        batch_id: str | None = None,
+        rule_id: str | None = None,
+        plan_summary: str | None = None,
     ) -> int | bool:
         """记录每一次具体的文件变动轨迹"""
         if status not in {"completed", "failed"}:
@@ -259,9 +329,13 @@ class HabitDatabase:
             with self._connect() as conn:
                 cursor = conn.cursor()
                 cursor.execute("""
-                    INSERT INTO operations (old_path, new_path, op_type, status, error)
-                    VALUES (?, ?, ?, ?, ?)
-                """, (old_path, new_path, op_type, status, (error or "")[:500] or None))
+                    INSERT INTO operations (
+                        old_path, new_path, op_type, status, error, batch_id, rule_id, plan_summary
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    old_path, new_path, op_type, status, (error or "")[:500] or None,
+                    batch_id, rule_id, (plan_summary or "")[:1000] or None,
+                ))
                 conn.commit()
                 return int(cursor.lastrowid)
         except Exception as e:
@@ -293,7 +367,8 @@ class HabitDatabase:
                 cursor = conn.cursor()
                 cursor.execute("""
                     SELECT id, datetime(timestamp, 'localtime') as ts, old_path, new_path, op_type,
-                           status, error, datetime(undone_at, 'localtime') AS undone_at
+                           status, error, datetime(undone_at, 'localtime') AS undone_at,
+                           batch_id, rule_id, plan_summary
                     FROM operations 
                     ORDER BY id DESC LIMIT ?
                 """, (limit,))
@@ -302,3 +377,129 @@ class HabitDatabase:
         except Exception as e:
             logging.error(f"读取历史数据失败: {e}")
             return []
+
+    def upsert_file_fact(self, fact: dict) -> bool:
+        """Persist only the derived, privacy-safe content analysis record."""
+        try:
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO file_facts (
+                        path, fingerprint, size, modified_ns, mime_type, language, labels_json,
+                        summary, category, confidence, partial, error, extractor_version, scanned_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                    ON CONFLICT(path) DO UPDATE SET
+                        fingerprint=excluded.fingerprint, size=excluded.size,
+                        modified_ns=excluded.modified_ns, mime_type=excluded.mime_type,
+                        language=excluded.language, labels_json=excluded.labels_json,
+                        summary=excluded.summary, category=excluded.category,
+                        confidence=excluded.confidence, partial=excluded.partial,
+                        error=excluded.error, extractor_version=excluded.extractor_version,
+                        scanned_at=CURRENT_TIMESTAMP
+                    """,
+                    (
+                        fact.get("path"), fact.get("fingerprint") or "", int(fact.get("size") or 0),
+                        int(fact.get("modified_ns") or 0), fact.get("mime_type"), fact.get("language"),
+                        json.dumps(fact.get("labels") or [], ensure_ascii=False), fact.get("summary"),
+                        fact.get("category"), int(fact.get("confidence") or 0),
+                        int(bool(fact.get("partial"))), (fact.get("error") or "")[:500] or None,
+                        fact.get("extractor_version"),
+                    ),
+                )
+                conn.commit()
+            return True
+        except (sqlite3.Error, TypeError, ValueError) as exc:
+            logging.error("保存文件分析事实失败: %s", exc)
+            return False
+
+    def get_file_fact(self, path: str) -> dict | None:
+        try:
+            with self._connect() as conn:
+                conn.row_factory = sqlite3.Row
+                row = conn.execute("SELECT * FROM file_facts WHERE path = ?", (path,)).fetchone()
+                if not row:
+                    return None
+                result = dict(row)
+                result["labels"] = json.loads(result.pop("labels_json") or "[]")
+                return result
+        except (sqlite3.Error, json.JSONDecodeError) as exc:
+            logging.error("读取文件分析事实失败: %s", exc)
+            return None
+
+    def replace_governance_findings(self, findings: list, scan_id: str | None = None) -> str | None:
+        scan_id = scan_id or str(uuid.uuid4())
+        try:
+            with self._connect() as conn:
+                conn.execute("DELETE FROM governance_findings WHERE scan_id = ?", (scan_id,))
+                for finding in findings:
+                    conn.execute(
+                        """
+                        INSERT INTO governance_findings (
+                            scan_id, kind, paths_json, reclaimable_bytes, risk,
+                            recommendation, details_json
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            scan_id, finding.kind, json.dumps(finding.paths, ensure_ascii=False),
+                            int(finding.reclaimable_bytes), finding.risk, finding.recommendation,
+                            json.dumps(finding.details, ensure_ascii=False),
+                        ),
+                    )
+                conn.commit()
+            return scan_id
+        except (sqlite3.Error, TypeError, ValueError) as exc:
+            logging.error("保存治理结果失败: %s", exc)
+            return None
+
+    def create_automation_run(self, rule_id: str, mode: str, planned_count: int) -> str | None:
+        run_id = str(uuid.uuid4())
+        try:
+            with self._connect() as conn:
+                conn.execute(
+                    "INSERT INTO automation_runs(id, rule_id, mode, status, planned_count) VALUES (?, ?, ?, 'planned', ?)",
+                    (run_id, rule_id, mode, max(0, int(planned_count))),
+                )
+                conn.commit()
+            return run_id
+        except (sqlite3.Error, TypeError, ValueError) as exc:
+            logging.error("创建自动化运行记录失败: %s", exc)
+            return None
+
+    def record_automation_item(
+        self, run_id: str | None, source: str, target: str, status: str,
+        reason: str = "", operation_id: int | None = None,
+    ) -> bool:
+        if not run_id:
+            return False
+        try:
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO automation_run_items(run_id, source, target, status, reason, operation_id)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (run_id, source, target, status, reason[:500] or None, operation_id),
+                )
+                conn.commit()
+            return True
+        except sqlite3.Error as exc:
+            logging.error("保存自动化运行项目失败: %s", exc)
+            return False
+
+    def finish_automation_run(self, run_id: str | None, completed_count: int, status: str, error: str = "") -> bool:
+        if not run_id:
+            return False
+        try:
+            with self._connect() as conn:
+                cursor = conn.execute(
+                    """
+                    UPDATE automation_runs SET completed_count=?, status=?, error=?,
+                        finished_at=CURRENT_TIMESTAMP WHERE id=?
+                    """,
+                    (max(0, int(completed_count)), status, error[:500] or None, run_id),
+                )
+                conn.commit()
+                return cursor.rowcount == 1
+        except (sqlite3.Error, TypeError, ValueError) as exc:
+            logging.error("完成自动化运行记录失败: %s", exc)
+            return False

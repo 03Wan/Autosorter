@@ -107,11 +107,19 @@ class LLMRouter:
 		self.client = client
 		self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="llm-router")
 
-	def _build_messages(self, file_name: str, user_folders: list[str]) -> list[dict]:
+	def _build_messages(
+		self,
+		file_name: str,
+		user_folders: list[str],
+		content_excerpt: str = "",
+	) -> list[dict]:
 		folders = "、".join(user_folders) if user_folders else "技术代码、实证数据、财务票据"
+		excerpt = (content_excerpt or "")[:12_000]
 		user_prompt = (
 			f"文件名: {file_name}\n"
 			f"用户常用文件夹: {folders}\n"
+			+ (f"用户已授权发送的本地提取片段:\n{excerpt}\n" if excerpt else "")
+			+
 			"请只返回一个最合适的文件夹名称。"
 		)
 		return [
@@ -124,6 +132,7 @@ class LLMRouter:
 		file_name: str,
 		user_folders: list[str],
 		model: Optional[str] = None,
+		content_excerpt: str = "",
 	) -> str:
 		"""
 		同步分类（可用于后台线程内部）。
@@ -133,7 +142,11 @@ class LLMRouter:
 			if not file_name:
 				return "混沌收集箱"
 
-			messages = self._build_messages(file_name=file_name, user_folders=user_folders)
+			messages = self._build_messages(
+				file_name=file_name,
+				user_folders=user_folders,
+				content_excerpt=content_excerpt,
+			)
 			raw = self.client.chat_completion(messages=messages, model=model)
 
 			# 仅取首行，避免模型附带多余内容
@@ -154,12 +167,13 @@ class LLMRouter:
 		file_name: str,
 		user_folders: list[str],
 		model: Optional[str] = None,
+		content_excerpt: str = "",
 	) -> Future:
 		"""
 		线程异步分类。
 		UI 层可以直接拿 Future，不会阻塞主线程。
 		"""
-		return self._executor.submit(self.classify_file, file_name, user_folders, model)
+		return self._executor.submit(self.classify_file, file_name, user_folders, model, content_excerpt)
 
 	def classify_file_async_with_callback(
 		self,
@@ -167,12 +181,18 @@ class LLMRouter:
 		user_folders: list[str],
 		callback: Callable[[str], None],
 		model: Optional[str] = None,
+		content_excerpt: str = "",
 	) -> Future:
 		"""
 		线程异步 + 回调。
 		注意：此回调运行在线程池线程里；若更新 UI，请在 UI 主线程中转。
 		"""
-		future = self.classify_file_async(file_name=file_name, user_folders=user_folders, model=model)
+		future = self.classify_file_async(
+			file_name=file_name,
+			user_folders=user_folders,
+			model=model,
+			content_excerpt=content_excerpt,
+		)
 
 		def _on_done(fut: Future):
 			try:

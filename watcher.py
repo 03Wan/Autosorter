@@ -541,8 +541,10 @@ def start_watcher(
             if not os.path.exists(watch_dir):
                 os.makedirs(watch_dir, exist_ok=True)
 
-            observer.schedule(event_handler, path=watch_dir, recursive=True)
-            logging.info(f"已部署深度递归监控: {watch_dir}")
+            # 待整理只监控根层散落文件。子目录代表用户已有的整理结构，
+            # 其中的创建/修改事件不应重新进入待整理队列。
+            observer.schedule(event_handler, path=watch_dir, recursive=False)
+            logging.info(f"已部署根目录监控: {watch_dir}")
         except Exception as exc:
             logging.exception(f"监听目录部署失败: {watch_dir}, err={exc}")
 

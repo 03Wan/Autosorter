@@ -9,8 +9,10 @@ def scan_files(
     directories: Iterable[str],
     allowed_extensions: set[str],
     exclude_patterns: Iterable[str] = (),
+    *,
+    recursive: bool = True,
 ) -> list[str]:
-    """Recursively discover supported files without following directory symlinks."""
+    """Discover supported files, optionally limiting results to each root directory."""
     normalized_extensions = {
         ext.lower() if ext.startswith(".") else f".{ext.lower()}"
         for ext in allowed_extensions
@@ -32,6 +34,10 @@ def scan_files(
             onerror=_on_error,
             followlinks=False,
         ):
+            if not recursive:
+                # “待整理”只关心直接散落在监听根目录中的文件。清空目录
+                # 队列可阻止 os.walk 进入桌面上的项目、缓存及已整理文件夹。
+                dir_names.clear()
             dir_names[:] = [
                 name
                 for name in dir_names

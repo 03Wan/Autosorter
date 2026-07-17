@@ -47,10 +47,12 @@ from update_security import (
 from app.llm.llm_router import build_default_router
 from workspace_redesign import ModernWorkspaceWindow
 from rules_page import DEFAULT_RULES
+from automation import build_execution_plan, migrate_rules
+from content_intelligence import ContentExtractorRegistry, cloud_payload
 
 configure_logging(cfg.get_app_data_dir(), console=not getattr(sys, "frozen", False))
 
-APP_VERSION = "1.5.0"
+APP_VERSION = "2.0.0"
 UPDATE_CHECK_DELAY_MS = 8000
 
 
@@ -128,9 +130,13 @@ def _initial_rules_for_runtime(
     if not isinstance(runtime_config, dict):
         return [], False
     if "rules" not in runtime_config:
-        return _default_rules_for_known_folders(known_folders or get_user_known_folders()), True
+        defaults, _errors = migrate_rules(_default_rules_for_known_folders(known_folders or get_user_known_folders()))
+        return defaults, True
     rules = runtime_config.get("rules")
-    return (copy.deepcopy(rules), False) if isinstance(rules, list) else ([], False)
+    if not isinstance(rules, list):
+        return [], False
+    migrated, _errors = migrate_rules(rules)
+    return migrated, False
 
 
 def _is_newer_version(current_version: str, latest_version: str) -> bool:
@@ -1379,10 +1385,11 @@ class MainController(QObject):
         initial_rules, seeded_default_rules = _initial_rules_for_runtime(
             self.runtime_config, get_user_known_folders()
         )
-        if seeded_default_rules:
+        persisted_rules = self.runtime_config.get("rules") if isinstance(self.runtime_config.get("rules"), list) else None
+        if seeded_default_rules or persisted_rules != initial_rules:
             self.runtime_config["rules"] = copy.deepcopy(initial_rules)
             if not save_runtime_config(self.runtime_config):
-                logging.warning("首次默认规则写入失败；本次运行仍会使用内存中的默认规则")
+                logging.warning("规则 v2 配置写入失败；本次运行仍会使用内存中的迁移结果")
         self.executor = FileExecutor(target_dir, initial_rules)
         self.executor.rules_changed_callback = self._persist_rule_stats
         self.llm_router = self._build_llm_router()
@@ -2000,12 +2007,15 @@ class MainController(QObject):
         if self.workspace_window:
             self.workspace_window.refresh_theme()
 
+        old_dirs = list(self.watch_dirs)
         new_dirs = cfg.get_watch_dirs(self.app_config)
         new_buf = cfg.get_buffer_ms(self.app_config)
 
         # 热重启监控
         self.watch_dirs = new_dirs
         self.buffer_timer.setInterval(new_buf)
+        if self.workspace_window and hasattr(self.workspace_window, "refresh_watch_dirs"):
+            self.workspace_window.refresh_watch_dirs(old_dirs, new_dirs)
         if self.monitoring_enabled:
             self.start_monitoring(notify=False)
 
@@ -2070,7 +2080,7 @@ class MainController(QObject):
             return
         logging.info(f"启动全面文件扫描: {source_label}")
         # 兼容旧配置：即使用户历史 allowed_extensions 未更新，也支持扫描常见可执行文件。
-        valid_exts = cfg.get_allowed_extensions(self.app_config) | SCAN_EXECUTABLE_EXTENSIONS
+        valid_exts = cfg.get_allowed_extensions(self.app_config)
         exclude = set(cfg.get_exclude_patterns(self.app_config))
 
         self._scan_in_progress = True
@@ -2078,7 +2088,9 @@ class MainController(QObject):
 
         def _worker():
             try:
-                found_files = scan_files(scan_dirs, valid_exts, exclude)
+                # 待整理页只列出直接散落在所选目录根层的文件；子目录
+                # 已经具有归档结构，应交由“智能治理”按需递归扫描。
+                found_files = scan_files(scan_dirs, valid_exts, exclude, recursive=False)
                 self.signaler.scan_finished.emit(found_files, str(source_label), "")
             except Exception as exc:
                 logging.exception("扫描失败")
@@ -2104,7 +2116,7 @@ class MainController(QObject):
     def scan_custom_folder(self):
         """Phase 3B: 让用户通过对话框挑选文件夹进行扫描"""
         from PyQt6.QtWidgets import QFileDialog
-        folder = QFileDialog.getExistingDirectory(None, "选择要深度扫描并整理的文件夹", os.path.expanduser("~"))
+        folder = QFileDialog.getExistingDirectory(None, "选择要扫描根层文件的文件夹", os.path.expanduser("~"))
         if folder:
             self.scan_unclassified_files(folder)
 
@@ -2119,7 +2131,7 @@ class MainController(QObject):
                 stop_watcher(self.observer)
                 self.observer = None
             # 兼容历史配置：即使用户旧配置未包含可执行后缀，也允许监听这些常见文件类型。
-            allowed_exts = cfg.get_allowed_extensions(self.app_config) | SCAN_EXECUTABLE_EXTENSIONS
+            allowed_exts = cfg.get_allowed_extensions(self.app_config)
             exclude_patterns = cfg.get_exclude_patterns(self.app_config)
             self.observer = start_watcher(
                 self.watch_dirs,
@@ -2165,7 +2177,7 @@ class MainController(QObject):
             logging.info(f"暂不处理命中，跳过提示: {file_path}")
             return
         _, ext = os.path.splitext(file_path)
-        allowed_exts = cfg.get_allowed_extensions(self.app_config) | SCAN_EXECUTABLE_EXTENSIONS
+        allowed_exts = cfg.get_allowed_extensions(self.app_config)
         if ext and ext.lower() not in allowed_exts:
             return
         norm = os.path.normcase(os.path.abspath(file_path))
@@ -2191,6 +2203,24 @@ class MainController(QObject):
             self.active_toast = None
 
         matched_rule = self.executor.get_rule_match(files[0])
+        if matched_rule:
+            configured_rule = self.executor.rules[matched_rule.rule_index]
+            actions = configured_rule.get("actions") or []
+            can_run_automatically = (
+                configured_rule.get("mode") == "automatic"
+                and bool(configured_rule.get("previewed"))
+                and any(action.get("type") in {"move", "rename", "subfolder"} for action in actions)
+            )
+            if can_run_automatically:
+                plan = build_execution_plan(configured_rule, files)
+                result = self.executor.execute_plan(plan, mode="automatic")
+                if result.succeeded:
+                    self.show_success_toast()
+                    succeeded = {os.path.normcase(os.path.abspath(path)) for path in result.succeeded}
+                    files = [path for path in files if os.path.normcase(os.path.abspath(path)) not in succeeded]
+                    if not files:
+                        self.tray_icon.showMessage("自动整理完成", f"规则“{configured_rule.get('name')}”已整理 {len(result.succeeded)} 个文件")
+                        return
         if matched_rule and matched_rule.action == "进入待整理":
             self.on_batch_dispatch_from_toast(files)
             return
@@ -2269,19 +2299,34 @@ class MainController(QObject):
             folder_candidates = ["技术代码", "实证数据", "财务票据"]
 
         file_name = os.path.basename(file_path)
+        content_cfg = self.runtime_config.get("content", {}) if isinstance(self.runtime_config, dict) else {}
+        content_cfg = content_cfg if isinstance(content_cfg, dict) else {}
+        cloud_content_enabled = bool(content_cfg.get("cloud_enabled", False))
 
         def _on_llm_done(folder_name: str):
             self.signaler.llm_recommendation_ready.emit(toast, folder_name)
 
-        try:
-            self.llm_router.classify_file_async_with_callback(
-                file_name=file_name,
-                user_folders=folder_candidates,
-                callback=_on_llm_done,
-            )
-        except Exception as e:
-            logging.error(f"提交异步 LLM 请求失败: {e}")
-            toast.mark_llm_request_failed("LLM 请求提交失败，请稍后重试")
+        def _submit() -> None:
+            try:
+                excerpt = ""
+                if cloud_content_enabled:
+                    extractor = ContentExtractorRegistry(
+                        ocr_enabled=bool(content_cfg.get("ocr_enabled", True))
+                    )
+                    result = extractor.extract(file_path)
+                    if not result.error:
+                        excerpt = cloud_payload(result)["text_excerpt"]
+                self.llm_router.classify_file_async_with_callback(
+                    file_name=file_name,
+                    user_folders=folder_candidates,
+                    callback=_on_llm_done,
+                    content_excerpt=excerpt,
+                )
+            except Exception as e:
+                logging.error(f"提交异步 LLM 请求失败: {e}")
+                self.signaler.llm_recommendation_ready.emit(toast, "混沌收集箱")
+
+        threading.Thread(target=_submit, name="llm-content-preview", daemon=True).start()
 
     def _apply_llm_recommendation(self, toast: ToastNotification, folder_name: str):
         """Apply a worker result on the Qt main thread via a queued signal."""

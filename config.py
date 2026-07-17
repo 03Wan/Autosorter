@@ -184,11 +184,9 @@ def set_exclude_patterns(config: configparser.ConfigParser, patterns: list[str])
 def get_allowed_extensions(config: configparser.ConfigParser) -> set[str]:
     raw = config.get("monitor", "allowed_extensions", fallback=DEFAULT_CONFIG["monitor"]["allowed_extensions"])
     result: set[str] = set()
-    merged_raw = ",".join([
-        DEFAULT_CONFIG["monitor"]["allowed_extensions"],
-        raw,
-    ])
-    for p in merged_raw.split(","):
+    # Treat an explicitly stored value as an exact whitelist.  The previous
+    # union with defaults made it impossible to disable a file type.
+    for p in raw.split(","):
         x = p.strip().lower()
         if not x:
             continue

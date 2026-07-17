@@ -1,11 +1,13 @@
 import os
 import sys
 import json
+import copy
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QWidget, QListWidget, QListWidgetItem, QLineEdit, QFrame,
     QSpinBox, QComboBox, QFileDialog, QAbstractItemView,
     QScrollArea, QSizePolicy, QStyle,
+    QCheckBox,
 )
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QGuiApplication, QIcon
@@ -515,7 +517,9 @@ class SettingsDialog(QDialog):
         overview = QHBoxLayout()
         overview.setSpacing(10)
         watch_count = len(cfg.get_watch_dirs(self.app_config))
-        overview.addWidget(self._overview_card(str(watch_count), "正在监控的文件夹", "blue"))
+        watch_card = self._overview_card(str(watch_count), "正在监控的文件夹", "blue")
+        self.watch_count_value = watch_card.findChild(QLabel, "overviewValue")
+        overview.addWidget(watch_card)
         overview.addWidget(self._overview_card("运行中", "后台监听状态", "mint"))
         overview.addWidget(self._overview_card("本机", "设置与密钥保存位置", "lavender"))
         layout.addLayout(overview)
@@ -578,6 +582,12 @@ class SettingsDialog(QDialog):
             "排除内容", "匹配这些名称的文件夹不会被扫描", QStyle.StandardPixmap.SP_MessageBoxWarning
         ))
         exclusion_layout.addWidget(self.edit_exclude)
+        extension_label = QLabel("文件类型白名单")
+        extension_label.setObjectName("settingsBodyLabel")
+        self.edit_extensions = QLineEdit(",".join(sorted(cfg.get_allowed_extensions(self.app_config))))
+        self.edit_extensions.setPlaceholderText("例如：.pdf,.docx,.xlsx,.jpg")
+        exclusion_layout.addWidget(extension_label)
+        exclusion_layout.addWidget(self.edit_extensions)
         left_column.addWidget(exclusion_card)
 
         behavior_card = QFrame()
@@ -607,6 +617,23 @@ class SettingsDialog(QDialog):
         behavior_layout.addWidget(self._setting_row(
             "文件提示停留", "提示会在这段时间后自动收起", self.spin_toast_auto_close
         ))
+        governance_cfg = self.runtime_config.get("governance", {})
+        if not isinstance(governance_cfg, dict):
+            governance_cfg = {}
+        self.spin_large_file = QSpinBox()
+        self.spin_large_file.setRange(100, 102400)
+        self.spin_large_file.setValue(max(100, int(governance_cfg.get("large_file_bytes", 1024**3)) // (1024**2)))
+        self.spin_large_file.setSuffix(" MB")
+        behavior_layout.addWidget(self._setting_row(
+            "大文件阈值", "智能治理将不小于此值的文件列为待审阅", self.spin_large_file
+        ))
+        self.spin_stale_days = QSpinBox()
+        self.spin_stale_days.setRange(7, 3650)
+        self.spin_stale_days.setValue(int(governance_cfg.get("stale_days", 180)))
+        self.spin_stale_days.setSuffix(" 天")
+        behavior_layout.addWidget(self._setting_row(
+            "长期未使用阈值", "按最后修改时间生成旧文件建议", self.spin_stale_days
+        ))
         right_column.addWidget(behavior_card)
 
         intelligence_card = QFrame()
@@ -635,6 +662,15 @@ class SettingsDialog(QDialog):
         self.edit_api_key.setPlaceholderText("仅保存在本机")
         self.edit_api_key.setEchoMode(QLineEdit.EchoMode.Password)
         intelligence_layout.addWidget(self.edit_api_key)
+        content_cfg = self.runtime_config.get("content", {})
+        if not isinstance(content_cfg, dict):
+            content_cfg = {}
+        self.check_ocr = QCheckBox("启用本地离线 OCR（中文、英文与数字）")
+        self.check_ocr.setChecked(bool(content_cfg.get("ocr_enabled", True)))
+        intelligence_layout.addWidget(self.check_ocr)
+        self.check_cloud_content = QCheckBox("允许云端增强内容分类")
+        self.check_cloud_content.setChecked(bool(content_cfg.get("cloud_enabled", False)))
+        intelligence_layout.addWidget(self.check_cloud_content)
         privacy = QFrame()
         privacy.setObjectName("privacyCard")
         privacy_layout = QVBoxLayout(privacy)
@@ -721,10 +757,16 @@ class SettingsDialog(QDialog):
             self.list_dirs.addItem(item)
             self.list_dirs.setCurrentItem(item)
             self.list_dirs.scrollToItem(item)
+            self._refresh_watch_count()
 
     def remove_dir(self):
         for item in self.list_dirs.selectedItems():
             self.list_dirs.takeItem(self.list_dirs.row(item))
+        self._refresh_watch_count()
+
+    def _refresh_watch_count(self):
+        if getattr(self, "watch_count_value", None) is not None:
+            self.watch_count_value.setText(str(self.list_dirs.count()))
 
     def save(self):
         raw_dirs = [self.list_dirs.item(i).text() for i in range(self.list_dirs.count())]
@@ -751,7 +793,10 @@ class SettingsDialog(QDialog):
                 themed_warning(self, "保存失败", f"目录不可用或无法创建:\n{d}\n\n错误: {e}")
                 return
 
-        cfg.set_watch_dirs(self.app_config, dirs)
+        candidate_config = copy.deepcopy(self.app_config)
+        previous_runtime = copy.deepcopy(self.runtime_config if isinstance(self.runtime_config, dict) else {})
+        previous_api_key = load_api_key()
+        cfg.set_watch_dirs(candidate_config, dirs)
 
         patterns = []
         seen_pattern = set()
@@ -764,13 +809,14 @@ class SettingsDialog(QDialog):
                 continue
             seen_pattern.add(k)
             patterns.append(x)
-        cfg.set_exclude_patterns(self.app_config, patterns)
+        cfg.set_exclude_patterns(candidate_config, patterns)
 
-        cfg.set_buffer_ms(self.app_config, self.spin_buf.value())
-        cfg.set_toast_auto_close_seconds(self.app_config, self.spin_toast_auto_close.value())
+        cfg.set_buffer_ms(candidate_config, self.spin_buf.value())
+        cfg.set_toast_auto_close_seconds(candidate_config, self.spin_toast_auto_close.value())
+        cfg.set_allowed_extensions(candidate_config, self.edit_extensions.text().split(","))
 
         # 同步写入 config.json（用于 LLM 初始化）
-        runtime = self.runtime_config if isinstance(self.runtime_config, dict) else {}
+        runtime = copy.deepcopy(previous_runtime)
         runtime["watch_dirs"] = dirs
         provider = self.combo_provider.currentData() or {}
         api_key = self.edit_api_key.text().strip()
@@ -783,16 +829,38 @@ class SettingsDialog(QDialog):
             "base_url": provider.get("base_url", "https://api.openai.com/v1"),
             "model": provider.get("default_model", "gpt-4o-mini"),
         }
+        runtime["content"] = {
+            "ocr_enabled": self.check_ocr.isChecked(),
+            "cloud_enabled": self.check_cloud_content.isChecked(),
+            "cloud_max_chars": 12000,
+            "persist_raw_text": False,
+        }
+        governance = runtime.get("governance", {}) if isinstance(runtime.get("governance"), dict) else {}
+        governance.update({
+            "large_file_bytes": self.spin_large_file.value() * 1024 * 1024,
+            "stale_days": self.spin_stale_days.value(),
+            "roots": governance.get("roots", []),
+        })
+        runtime["governance"] = governance
         runtime["onboarding_done"] = True
         runtime["initialized_by_user"] = True
         if not _save_runtime_config(runtime):
+            store_api_key(previous_api_key)
             return
-        self.runtime_config = runtime
-        _mark_user_initialized()
 
-        if not cfg.save_config(self.app_config):
+        if not cfg.save_config(candidate_config):
+            _save_runtime_config(previous_runtime)
+            store_api_key(previous_api_key)
             themed_warning(self, "保存失败", "基础设置无法写入用户数据目录，请检查磁盘空间和目录权限。")
             return
+        self.app_config.clear()
+        for section in candidate_config.sections():
+            if not self.app_config.has_section(section):
+                self.app_config.add_section(section)
+            for key, value in candidate_config.items(section):
+                self.app_config.set(section, key, value)
+        self.runtime_config = runtime
+        _mark_user_initialized()
         self.sig_settings_changed.emit()
         if hasattr(self, "save_hint"):
             self.save_hint.setText("已保存 · 新设置已经生效")

@@ -1,5 +1,27 @@
 # Changelog
 
+## v2.0.0 — 2026-07-17
+
+### Added
+
+- Crystal-glass workspace shell with unified theme tokens, responsive navigation, Fluent iconography, and Windows 11 Mica support.
+- Local-first document intelligence for common office, text, PDF, and image formats with bounded offline OCR.
+- Smart storage governance for exact duplicates, large files, stale files, and empty folders in user-authorized roots.
+- Version 2 automation rules with approval-first previews, action chains, immutable execution plans, and run auditing.
+- Database schema v3 for privacy-safe file facts, governance findings, automation runs, and batch operation metadata.
+
+### Changed
+
+- Redesigned pending files, automation, settings, and inspector hierarchy around the selected light crystal direction.
+- Extension settings now act as an exact whitelist, and settings persistence rolls back cross-store failures.
+- Monitoring-root changes preserve queued files that remain inside a retained child root.
+
+### Security and privacy
+
+- Raw extracted document text remains in memory and is never stored in the database.
+- Governance scans do not follow symlinks or Windows junctions and never leave explicitly authorized roots.
+- Automation never overwrites existing files and permanent deletion is not available.
+
 ## v1.5.0 — 2026-07-17
 
 ### Added

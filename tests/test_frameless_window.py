@@ -32,3 +32,15 @@ def test_recursive_scan_exclusions_are_case_insensitive_and_apply_to_paths(tmp_p
     visible.write_bytes(b"pdf")
 
     assert scan_files([str(tmp_path)], {".pdf"}, {"node_modules"}) == [str(visible)]
+
+
+def test_top_level_scan_ignores_files_already_inside_folders(tmp_path):
+    loose = tmp_path / "loose.pdf"
+    loose.write_bytes(b"loose")
+    organized = tmp_path / "project" / "organized.pdf"
+    organized.parent.mkdir()
+    organized.write_bytes(b"organized")
+
+    result = scan_files([str(tmp_path)], {".pdf"}, recursive=False)
+
+    assert result == [str(loose)]

@@ -1,8 +1,9 @@
 import os
+import threading
 from collections import defaultdict
 from typing import Optional
 
-from PyQt6.QtCore import Qt, QPoint, QSize, QFileInfo, QTimer
+from PyQt6.QtCore import Qt, QPoint, QSize, QFileInfo, QTimer, pyqtSignal
 from PyQt6.QtGui import QIcon, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
@@ -32,7 +33,10 @@ from PyQt6.QtWidgets import (
 import ui as ui_module
 from history_dialog import HistoryDialog
 from settings_dialog import SettingsDialog
-from rules_page import RulesPage
+from automation_page import AutomationPage
+from governance_page import GovernancePage
+from design_system import FluentIconProvider, ThemeTokens, WindowsBackdropManager, global_stylesheet
+from content_intelligence import ContentExtractorRegistry
 from ui import get_app_icon_path, get_asset_path, themed_information
 
 
@@ -41,8 +45,26 @@ ROLE_TARGET = ROLE_PATH + 1
 ROLE_TARGET_NAME = ROLE_PATH + 2
 
 
+def _path_is_within_roots(path: str, roots: list[str]) -> bool:
+    """Return whether path belongs to one of roots, including the root itself."""
+    try:
+        normalized_path = os.path.normcase(os.path.abspath(path))
+    except (OSError, TypeError, ValueError):
+        return False
+    for root in roots:
+        try:
+            normalized_root = os.path.normcase(os.path.abspath(root))
+            if os.path.commonpath((normalized_path, normalized_root)) == normalized_root:
+                return True
+        except (OSError, TypeError, ValueError):
+            continue
+    return False
+
+
 class ModernWorkspaceWindow(QDialog):
     """Autosorter 的主工作台：文件队列、整理预览、历史和设置。"""
+
+    content_ready = pyqtSignal(str, object)
 
     def __init__(self, controller):
         super().__init__()
@@ -50,16 +72,28 @@ class ModernWorkspaceWindow(QDialog):
         self.settings_panel: Optional[SettingsDialog] = None
         self.history_panel: Optional[HistoryDialog] = None
         self.scan_panel = None
-        self.rules_panel: Optional[RulesPage] = None
+        self.rules_panel: Optional[AutomationPage] = None
+        self.governance_panel: Optional[GovernancePage] = None
         self.current_files: list[str] = []
         self.source_label = "监听目录"
         self._dragging = False
         self._drag_offset = QPoint()
         self._file_icon_provider = QFileIconProvider()
         self._nav_buttons: dict[str, QPushButton] = {}
+        self._nav_labels: dict[str, str] = {}
         self._pages: dict[str, QWidget] = {}
         self._inspector_detail_widgets: list[QWidget] = []
         self._populate_generation = 0
+        self._backdrop = WindowsBackdropManager()
+        self._icons = FluentIconProvider(self.style())
+        self._compact_layout = False
+        runtime = self.controller.runtime_config if isinstance(self.controller.runtime_config, dict) else {}
+        content_config = runtime.get("content", {})
+        content_config = content_config if isinstance(content_config, dict) else {}
+        self._content_extractor = ContentExtractorRegistry(
+            ocr_enabled=bool(content_config.get("ocr_enabled", True))
+        )
+        self.content_ready.connect(self._on_content_ready)
         self._build_ui()
         self._populate_files()
         self._update_subtitle()
@@ -71,13 +105,13 @@ class ModernWorkspaceWindow(QDialog):
 
     def _build_ui(self):
         self.setWindowTitle("Autosorter")
-        self.setWindowFlags(Qt.WindowType.Window)
+        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setAutoFillBackground(True)
-        self.resize(1440, 900)
-        self.setMinimumSize(1024, 640)
+        self.resize(1440, 1024)
+        self.setMinimumSize(1120, 720)
         icon_path = get_app_icon_path()
         if icon_path:
             self.setWindowIcon(QIcon(icon_path))
@@ -109,7 +143,7 @@ class ModernWorkspaceWindow(QDialog):
         bar = QWidget()
         bar.setObjectName("titleBar")
         bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        bar.setFixedHeight(68)
+        bar.setFixedHeight(72)
         layout = QHBoxLayout(bar)
         layout.setContentsMargins(22, 0, 14, 0)
         layout.setSpacing(8)
@@ -140,31 +174,50 @@ class ModernWorkspaceWindow(QDialog):
         self.theme_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         layout.addWidget(self.theme_button)
 
+        self.min_button = QToolButton()
+        self.min_button.setObjectName("minButton")
+        self.min_button.setAccessibleName("最小化")
+        self.min_button.clicked.connect(self.showMinimized)
+        layout.addWidget(self.min_button)
+        self.max_button = QToolButton()
+        self.max_button.setObjectName("maxButton")
+        self.max_button.setAccessibleName("最大化或还原")
+        self.max_button.clicked.connect(self._toggle_max_restore)
+        layout.addWidget(self.max_button)
+        self.close_button = QToolButton()
+        self.close_button.setObjectName("closeButton")
+        self.close_button.setAccessibleName("关闭")
+        self.close_button.clicked.connect(self.close)
+        layout.addWidget(self.close_button)
+
         return bar
 
     def _build_sidebar(self) -> QWidget:
         sidebar = QWidget()
         sidebar.setObjectName("sidebar")
         sidebar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        sidebar.setFixedWidth(216)
+        self.sidebar = sidebar
+        sidebar.setFixedWidth(240)
         layout = QVBoxLayout(sidebar)
         layout.setContentsMargins(12, 28, 12, 24)
         layout.setSpacing(8)
 
         entries = (
-            ("scan", "待整理", QStyle.StandardPixmap.SP_FileDialogListView),
-            ("history", "历史", QStyle.StandardPixmap.SP_FileDialogDetailedView),
-            ("rules", "规则", QStyle.StandardPixmap.SP_DirHomeIcon),
-            ("settings", "设置", QStyle.StandardPixmap.SP_FileDialogInfoView),
+            ("scan", "待整理", "pending"),
+            ("governance", "智能治理", "governance"),
+            ("rules", "自动化规则", "rules"),
+            ("history", "历史记录", "history"),
+            ("settings", "设置", "settings"),
         )
         for key, label, icon_name in entries:
             button = QPushButton(label)
             button.setObjectName("navButton")
             button.setCheckable(True)
-            button.setIcon(self._icon(icon_name))
+            button.setIcon(self._icons.icon(icon_name))
             button.setIconSize(QSize(22, 22))
             button.clicked.connect(lambda _checked=False, page=key: self.open_tab(page))
             self._nav_buttons[key] = button
+            self._nav_labels[key] = label
             layout.addWidget(button)
 
         self._nav_buttons["scan"].setChecked(True)
@@ -325,6 +378,7 @@ class ModernWorkspaceWindow(QDialog):
     def _build_inspector(self) -> QWidget:
         panel = QFrame()
         panel.setObjectName("inspectorPanel")
+        self.inspector_panel = panel
         panel.setFixedWidth(370)
         panel.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Ignored)
         layout = QVBoxLayout(panel)
@@ -370,7 +424,14 @@ class ModernWorkspaceWindow(QDialog):
         details.addWidget(self._field_label("推荐原因"))
         self.preview_reason = QLabel("等待选择文件")
         self.preview_reason.setObjectName("fieldValue")
+        self.preview_reason.setWordWrap(True)
         details.addWidget(self.preview_reason)
+
+        details.addWidget(self._field_label("内容理解"))
+        self.preview_content = QLabel("选择文件后在本机分析")
+        self.preview_content.setObjectName("fieldValue")
+        self.preview_content.setWordWrap(True)
+        details.addWidget(self.preview_content)
 
         details.addWidget(self._field_label("置信度"))
         confidence_row = QHBoxLayout()
@@ -432,6 +493,8 @@ class ModernWorkspaceWindow(QDialog):
             card_layout.setContentsMargins(10, 12, 10, 10)
             value_label = QLabel(value)
             value_label.setObjectName("statusValue")
+            if caption == "监控文件夹":
+                self.watch_count_value = value_label
             caption_label = QLabel(caption)
             caption_label.setObjectName("statusCaption")
             card_layout.addWidget(value_label)
@@ -645,6 +708,34 @@ class ModernWorkspaceWindow(QDialog):
         for name, candidate_path in candidates:
             self.target_combo.addItem(name, candidate_path)
         self.target_combo.blockSignals(False)
+        self._request_content_analysis(path)
+
+    def _request_content_analysis(self, path: str) -> None:
+        cached = self.controller.db.get_file_fact(path)
+        if cached:
+            self._on_content_ready(path, cached)
+        else:
+            self.preview_content.setText("正在本机分析内容…")
+
+        def worker() -> None:
+            result = self._content_extractor.extract(path)
+            record = result.persistent_record()
+            self.controller.db.upsert_file_fact(record)
+            self.content_ready.emit(path, record)
+
+        threading.Thread(target=worker, name="content-analysis", daemon=True).start()
+
+    def _on_content_ready(self, path: str, record: object) -> None:
+        row = self._selected_row()
+        if row < 0 or not isinstance(record, dict):
+            return
+        item = self.file_table.item(row, 0)
+        if not item or os.path.normcase(str(item.data(ROLE_PATH))) != os.path.normcase(path):
+            return
+        labels = " · ".join(record.get("labels") or [])
+        summary = record.get("summary") or record.get("error") or "未提取到可读正文"
+        prefix = f"{record.get('category', '其他')} · {labels}\n" if labels else f"{record.get('category', '其他')}\n"
+        self.preview_content.setText(prefix + summary)
 
     def _clear_inspector(self):
         self.inspector_title.setText("自动化状态")
@@ -654,6 +745,7 @@ class ModernWorkspaceWindow(QDialog):
         self.preview_path.setText("—")
         self.preview_target.setText("—")
         self.preview_reason.setText("等待选择文件")
+        self.preview_content.setText("选择文件后在本机分析")
         self.preview_confidence_text.setText("—")
         self.preview_confidence.setValue(0)
         self.target_combo.clear()
@@ -778,6 +870,28 @@ class ModernWorkspaceWindow(QDialog):
         count = len(self.current_files)
         self.subtitle.setText(f"已监听 {watched} 个文件夹 · {count} 个文件等待确认")
 
+    def refresh_watch_dirs(self, previous_dirs: list[str], current_dirs: list[str]):
+        """Synchronize monitor stats and discard queue entries from removed roots."""
+        current_keys = {
+            os.path.normcase(os.path.abspath(path))
+            for path in current_dirs if path
+        }
+        removed_dirs = [
+            path for path in previous_dirs
+            if path and os.path.normcase(os.path.abspath(path)) not in current_keys
+        ]
+        if removed_dirs:
+            retained_files = [
+                path for path in self.current_files
+                if _path_is_within_roots(path, current_dirs) or not _path_is_within_roots(path, removed_dirs)
+            ]
+            if retained_files != self.current_files:
+                self.current_files = retained_files
+                self._populate_files()
+        if getattr(self, "watch_count_value", None) is not None:
+            self.watch_count_value.setText(str(len(current_dirs)))
+        self._update_subtitle()
+
     def refresh_scan_tab(self, files: list[str], source: str):
         seen = set()
         self.current_files = []
@@ -819,23 +933,32 @@ class ModernWorkspaceWindow(QDialog):
             saved_rules = self.controller.runtime_config.get("rules")
             if not isinstance(saved_rules, list):
                 saved_rules = None
-            self.rules_panel = RulesPage(saved_rules, self)
+            self.rules_panel = AutomationPage(saved_rules, self)
             self.rules_panel.sig_rules_changed.connect(self.controller.on_rules_changed)
             self._pages["rules"] = self.rules_panel
             self.stack.addWidget(self.rules_panel)
         return self.rules_panel
 
+    def _ensure_governance_page(self) -> QWidget:
+        if self.governance_panel is None:
+            self.governance_panel = GovernancePage(self.controller, self)
+            self._pages["governance"] = self.governance_panel
+            self.stack.addWidget(self.governance_panel)
+        return self.governance_panel
+
     def open_all_tabs(self, current: str = "scan"):
         self.open_tab(current)
 
     def open_tab(self, name: str):
-        key = name if name in {"scan", "history", "settings", "rules"} else "scan"
+        key = name if name in {"scan", "governance", "history", "settings", "rules"} else "scan"
         if key == "history":
             page = self._ensure_history_page()
         elif key == "settings":
             page = self._ensure_settings_page()
         elif key == "rules":
             page = self._ensure_rules_page()
+        elif key == "governance":
+            page = self._ensure_governance_page()
         else:
             page = self.pending_page
         self.stack.setCurrentWidget(page)
@@ -847,22 +970,31 @@ class ModernWorkspaceWindow(QDialog):
 
     def refresh_theme(self):
         dark = bool(ui_module._current_theme_is_dark)
+        tokens = ThemeTokens.for_mode(dark)
         colors = {
-            "window": "#111827" if dark else "#F7FAFF",
-            "surface": "#172033" if dark else "#FFFFFF",
-            "surface_alt": "#1D2940" if dark else "#F2F7FD",
-            "sidebar": "#18243A" if dark else "#F4F8FD",
-            "titlebar": "#1B2A44" if dark else "#EAF4FF",
-            "text": "#EEF5FF" if dark else "#142033",
-            "muted": "#A9B8CE" if dark else "#5F6F84",
-            "border": "#33445F" if dark else "#D8E2EF",
-            "blue": "#2F8CFF" if dark else "#0969E8",
-            "blue_soft": "#253D61" if dark else "#E7F1FF",
-            "green": "#63D69B" if dark else "#15945C",
-            "green_soft": "#183C33" if dark else "#E7F7EF",
-            "danger": "#FF7E86" if dark else "#D83B45",
+            "window": tokens.window,
+            "surface": tokens.surface,
+            "surface_alt": tokens.surface_alt,
+            "sidebar": tokens.sidebar,
+            "titlebar": tokens.glass,
+            "text": tokens.text,
+            "muted": tokens.muted,
+            "border": tokens.border,
+            "blue": tokens.accent,
+            "blue_soft": tokens.accent_soft,
+            "green": tokens.mint,
+            "green_soft": tokens.mint_soft,
+            "danger": tokens.danger,
         }
-        self.setStyleSheet(self._stylesheet(colors))
+        self.setStyleSheet(global_stylesheet(tokens) + self._stylesheet(colors))
+        icon_color = tokens.text
+        for key, button in self._nav_buttons.items():
+            button.setIcon(self._icons.icon(key if key != "scan" else "pending", icon_color))
+        self.theme_button.setIcon(self._icons.icon("theme", icon_color))
+        self.min_button.setIcon(self._icons.icon("minimize", icon_color, 18))
+        self.max_button.setIcon(self._icons.icon("restore" if self.isMaximized() else "maximize", icon_color, 18))
+        self.close_button.setIcon(self._icons.icon("close", icon_color, 18))
+        self._backdrop.apply(self, dark)
         self.theme_menu.setStyleSheet(
             f"QMenu{{background:{colors['surface']};color:{colors['text']};border:1px solid {colors['border']};padding:6px;}}"
             f"QMenu::item{{padding:8px 20px;border-radius:6px;}}QMenu::item:selected{{background:{colors['blue_soft']};}}"
@@ -874,7 +1006,8 @@ class ModernWorkspaceWindow(QDialog):
 
     def _stylesheet(self, c: dict[str, str]) -> str:
         return f"""
-        QDialog, QWidget#body, QWidget#pendingPage, QWidget#rulesPage, QStackedWidget#workspaceStack {{ background: {c['window']}; color: {c['text']}; }}
+        QDialog, QWidget#body, QWidget#pendingPage, QWidget#rulesPage, QWidget#automationPage,
+        QWidget#governancePage, QStackedWidget#workspaceStack {{ background: {c['window']}; color: {c['text']}; }}
         QWidget {{ font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI"; font-size: 14px; color: {c['text']}; }}
         QMenu {{
             background: {c['surface']}; color: {c['text']}; border: 1px solid {c['border']};
@@ -883,14 +1016,14 @@ class ModernWorkspaceWindow(QDialog):
         QMenu::item {{ padding: 8px 20px; border-radius: 6px; }}
         QMenu::item:selected {{ background: {c['blue_soft']}; color: {c['text']}; }}
         QMenu::item:disabled {{ color: {c['muted']}; }}
-        QWidget#titleBar {{ background: {c['titlebar']}; border-bottom: 1px solid {c['border']}; }}
+        QWidget#titleBar {{ background: {c['titlebar']}; border-bottom: 1px solid rgba(255,255,255,150); }}
         QLabel#brandTitle {{ font-size: 19px; font-weight: 700; }}
         QToolButton#titleToolButton, QToolButton#minButton, QToolButton#maxButton, QToolButton#closeButton {{
             background: transparent; border: none; border-radius: 8px; width: 38px; height: 34px;
         }}
         QToolButton#titleToolButton:hover, QToolButton#minButton:hover, QToolButton#maxButton:hover {{ background: {c['blue_soft']}; }}
         QToolButton#closeButton:hover {{ background: {c['danger']}; }}
-        QWidget#sidebar {{ background: {c['sidebar']}; border-right: 1px solid {c['border']}; }}
+        QWidget#sidebar {{ background: {c['sidebar']}; border-right: 1px solid rgba(255,255,255,150); }}
         QPushButton#navButton {{
             text-align: left; padding: 0 18px; min-height: 56px; border: none; border-radius: 10px;
             background: transparent; color: {c['text']}; font-size: 15px; font-weight: 600;
@@ -920,7 +1053,7 @@ class ModernWorkspaceWindow(QDialog):
         QLabel#inspectorTitle {{ font-size: 18px; font-weight: 700; }}
         QLabel#helperLead {{ color: {c['muted']}; font-size: 13px; line-height: 1.5; }}
         QFrame#statusCard {{ border: none; border-radius: 9px; background: {c['blue_soft']}; }}
-        QFrame#statusCard[tone="lavender"] {{ background: {'#292647' if c['window'] == '#111827' else '#F0ECFF'}; }}
+        QFrame#statusCard[tone="lavender"] {{ background: {'#292647' if c['window'] == '#0F1726' else '#F0ECFF'}; }}
         QFrame#statusCard[tone="mint"] {{ background: {c['green_soft']}; }}
         QLabel#statusValue {{ font-size: 18px; font-weight: 800; color: {c['blue']}; }}
         QLabel#statusCaption {{ font-size: 10px; color: {c['muted']}; }}
@@ -928,8 +1061,8 @@ class ModernWorkspaceWindow(QDialog):
         QLabel#promptText {{ font-size: 13px; font-weight: 650; }}
         QCheckBox::indicator {{ width: 34px; height: 18px; border-radius: 9px; background: {c['border']}; }}
         QCheckBox::indicator:checked {{ background: {c['blue']}; }}
-        QFrame#undoCard {{ background: {'#252B43' if c['window'] == '#111827' else '#F4F0FF'}; border: 1px solid {'#494B73' if c['window'] == '#111827' else '#E5DCFF'}; border-radius: 9px; }}
-        QLabel#undoTitle {{ color: {'#C4B5FD' if c['window'] == '#111827' else '#6845D6'}; font-weight: 750; }}
+        QFrame#undoCard {{ background: {'#252B43' if c['window'] == '#0F1726' else '#F4F0FF'}; border: 1px solid {'#494B73' if c['window'] == '#0F1726' else '#E5DCFF'}; border-radius: 9px; }}
+        QLabel#undoTitle {{ color: {'#C4B5FD' if c['window'] == '#0F1726' else '#6845D6'}; font-weight: 750; }}
         QLabel#undoCopy {{ color: {c['muted']}; font-size: 12px; }}
         QFrame#divider {{ background: {c['border']}; border: none; max-height: 1px; }}
         QLabel#previewFileName {{ font-size: 16px; font-weight: 700; }}
@@ -972,12 +1105,32 @@ class ModernWorkspaceWindow(QDialog):
         QFrame#rulesListPanel, QFrame#ruleEditorPanel, QFrame#ruleInspectorPanel {{
             background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 14px;
         }}
+        QFrame#ruleEditorSurface, QFrame#contentPanel, QFrame#inspectorPanel {{
+            background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 14px;
+        }}
+        QScrollArea#automationScroll, QScrollArea#automationScroll > QWidget > QWidget {{ background: transparent; border: none; }}
+        QWidget#conditionRow {{ background: transparent; }}
+        QLabel#flowBadge {{ min-width: 5px; max-width: 5px; min-height: 24px; max-height: 24px; border-radius: 2px; color: transparent; }}
+        QLabel#flowBadge[tone="blue"] {{ background: {c['blue']}; }}
+        QLabel#flowBadge[tone="mint"] {{ background: {c['green']}; }}
+        QLabel#flowBadge[tone="lavender"] {{ background: {'#A78BFA' if c['window'] == '#0F1726' else '#8B6CF0'}; }}
+        QFrame#safetyBanner {{ background: {c['green_soft']}; border: 1px solid {'#285544' if c['window'] == '#0F1726' else '#CDEEDD'}; border-radius: 9px; color: {c['green']}; }}
+        QLabel#mutedLabel {{ color: {c['muted']}; }}
+        QListWidget#previewList, QTableWidget#governanceTable {{
+            background: {c['surface']}; color: {c['text']}; border: none; outline: none;
+            selection-background-color: {c['blue_soft']}; selection-color: {c['text']};
+        }}
+        QListWidget#previewList::item {{ padding: 10px 6px; border-bottom: 1px solid {c['border']}; }}
+        QTableWidget#governanceTable::item {{ padding: 4px 7px; border-bottom: 1px solid {c['border']}; color: {c['text']}; }}
+        QTableWidget#governanceTable::item:selected {{ color: {c['text']}; }}
+        QRadioButton {{ spacing: 9px; padding: 10px; }}
+        QRadioButton::indicator {{ width: 18px; height: 18px; }}
         QScrollArea#rulesWorkspaceScroll {{ background: transparent; border: none; }}
         QScrollArea#rulesWorkspaceScroll > QWidget > QWidget {{ background: transparent; }}
         QFrame#ruleSummaryCard {{ background: {c['blue_soft']}; border: 1px solid transparent; border-radius: 10px; min-width: 132px; }}
         QFrame#ruleSummaryCard[tone="mint"] {{ background: {c['green_soft']}; }}
-        QFrame#ruleSummaryCard[tone="lavender"] {{ background: {'#292647' if c['window'] == '#111827' else '#F1ECFF'}; }}
-        QFrame#ruleSummaryCard[tone="cyan"] {{ background: {'#173544' if c['window'] == '#111827' else '#E9F8FF'}; }}
+        QFrame#ruleSummaryCard[tone="lavender"] {{ background: {'#292647' if c['window'] == '#0F1726' else '#F1ECFF'}; }}
+        QFrame#ruleSummaryCard[tone="cyan"] {{ background: {'#173544' if c['window'] == '#0F1726' else '#E9F8FF'}; }}
         QLabel#ruleSummaryValue {{ color: {c['blue']}; font-size: 18px; font-weight: 800; }}
         QLabel#ruleSummaryCaption {{ color: {c['muted']}; font-size: 11px; }}
         QFrame#ruleHero {{ background: {c['surface_alt']}; border: 1px solid {c['border']}; border-radius: 10px; }}
@@ -986,7 +1139,7 @@ class ModernWorkspaceWindow(QDialog):
         QLabel#stepBadge {{ background: {c['blue']}; color: white; border-radius: 12px; font-size: 12px; font-weight: 800; }}
         QLabel#stepTitle {{ font-size: 14px; font-weight: 750; }}
         QLabel#stepDescription {{ color: {c['muted']}; font-size: 11px; }}
-        QFrame#ruleHealthCard {{ background: {c['green_soft']}; border: 1px solid {'#285544' if c['window'] == '#111827' else '#CDEEDD'}; border-radius: 10px; }}
+        QFrame#ruleHealthCard {{ background: {c['green_soft']}; border: 1px solid {'#285544' if c['window'] == '#0F1726' else '#CDEEDD'}; border-radius: 10px; }}
         QLabel#healthTitle {{ color: {c['green']}; font-size: 13px; font-weight: 750; }}
         QLabel#healthCopy {{ color: {c['muted']}; font-size: 11px; }}
         QWidget#metricItem {{ background: transparent; border-right: 1px solid {c['border']}; }}
@@ -1046,9 +1199,26 @@ class ModernWorkspaceWindow(QDialog):
             self.showNormal()
         else:
             self.showMaximized()
+        self.refresh_theme()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        QTimer.singleShot(0, lambda: self._backdrop.apply(self, bool(ui_module._current_theme_is_dark)))
+
+    def resizeEvent(self, event):
+        compact = event.size().width() < 1240
+        if compact != self._compact_layout:
+            self._compact_layout = compact
+            self.sidebar.setFixedWidth(76 if compact else 240)
+            for key, button in self._nav_buttons.items():
+                button.setText("" if compact else self._nav_labels[key])
+                button.setToolTip(self._nav_labels[key])
+            if hasattr(self, "inspector_panel"):
+                self.inspector_panel.setVisible(not compact)
+        super().resizeEvent(event)
 
     def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton and event.position().y() <= 68:
+        if event.button() == Qt.MouseButton.LeftButton and event.position().y() <= 72:
             self._dragging = True
             self._drag_offset = event.position().toPoint()
         super().mousePressEvent(event)
@@ -1061,3 +1231,10 @@ class ModernWorkspaceWindow(QDialog):
     def mouseReleaseEvent(self, event):
         self._dragging = False
         super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and event.position().y() <= 72:
+            self._toggle_max_restore()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
