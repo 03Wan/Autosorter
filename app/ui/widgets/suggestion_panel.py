@@ -1,1 +1,0 @@
-"""Suggestion panel placeholder."""

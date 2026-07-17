@@ -1,1 +1,0 @@
-"""Glassmorphism card widget placeholder."""

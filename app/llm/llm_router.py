@@ -3,6 +3,7 @@ import logging
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Callable, Optional
+from urllib.parse import urlparse
 
 import requests
 
@@ -42,6 +43,9 @@ class OpenAICompatibleClient:
 	"""
 
 	def __init__(self, config: LLMConfig):
+		parsed = urlparse(config.base_url or "")
+		if parsed.scheme.lower() != "https" or not parsed.hostname or parsed.username or parsed.password:
+			raise ValueError("LLM 接口必须使用不含内嵌凭据的 HTTPS 地址")
 		self.config = config
 		self._session = requests.Session()
 

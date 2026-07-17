@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from send2trash import send2trash
 
 from database import HabitDatabase
+from rule_engine import first_match, validate_rules
 from watcher import mark_path_as_processed
 
 logging.basicConfig(
@@ -84,7 +85,20 @@ FALLBACK_CATEGORIES = {
 @dataclass
 class ActionRecord:
     action_type: str
-    items: list[tuple[str, str]]
+    items: list[tuple[str, str, int]]
+
+
+@dataclass
+class MoveResult:
+    requested: int = 0
+    succeeded: list[str] | None = None
+    failed: list[str] | None = None
+    skipped: list[str] | None = None
+
+    def __post_init__(self) -> None:
+        self.succeeded = self.succeeded or []
+        self.failed = self.failed or []
+        self.skipped = self.skipped or []
 
 
 class FileExecutor:
@@ -96,10 +110,41 @@ class FileExecutor:
     4. 提供撤销入口。
     """
 
-    def __init__(self, base_target_dir: str):
+    def __init__(self, base_target_dir: str, rules: list[dict] | None = None):
         self.base_target_dir = base_target_dir
         self.history: list[ActionRecord] = []
         self.db = HabitDatabase()
+        self.rules: list[dict] = []
+        self.rules_changed_callback = None
+        self.last_move_result = MoveResult()
+        self._recommendation_stats_cache: dict[str, tuple[str | None, int, int]] = {}
+        self.set_rules(rules or [])
+
+    def set_rules(self, rules: list[dict]) -> None:
+        if not rules:
+            self.rules = []
+            return
+        errors = validate_rules(rules)
+        if errors:
+            logging.error("规则配置无效，已拒绝应用: %s", "; ".join(errors[:5]))
+            return
+        self.rules = [dict(rule) for rule in rules]
+
+    def get_rule_match(self, file_path: str):
+        return first_match(file_path, self.rules)
+
+    def _record_rule_hit(self, matched) -> None:
+        if not matched or matched.action != "移动到":
+            return
+        rule = self.rules[matched.rule_index]
+        stats = rule.setdefault("stats", {})
+        stats["hits"] = int(stats.get("hits") or 0) + 1
+        stats["last_run"] = datetime.datetime.now().isoformat(timespec="minutes")
+        if callable(self.rules_changed_callback):
+            try:
+                self.rules_changed_callback(self.rules)
+            except Exception as exc:
+                logging.error("持久化规则统计失败: %s", exc)
 
     def _unique_existing_paths(self, paths: list[str]) -> list[str]:
         """对输入路径去重并过滤不存在项，避免批处理中重复处理同一文件。"""
@@ -116,12 +161,23 @@ class FileExecutor:
                 result.append(raw)
         return result
 
+    def _recommendation_stats(self, file_path: str) -> tuple[str | None, int, int]:
+        extension = os.path.splitext(file_path)[1].lower()
+        if extension not in self._recommendation_stats_cache:
+            self._recommendation_stats_cache[extension] = self.db.get_recommendation_stats(file_path)
+        return self._recommendation_stats_cache[extension]
+
     def get_recommendation(self, file_path: str) -> tuple[str, str]:
         """
         本地推荐：优先历史习惯，其次兜底分类。
         返回：推荐路径、推荐文件夹名。
         """
-        best_rec = self.db.get_best_recommendation(file_path)
+        matched_rule = first_match(file_path, self.rules)
+        if matched_rule and matched_rule.action == "移动到" and matched_rule.target:
+            target = os.path.abspath(os.path.expanduser(matched_rule.target))
+            return target, os.path.basename(os.path.normpath(target)) or matched_rule.rule_name
+
+        best_rec, _, _ = self._recommendation_stats(file_path)
         if best_rec:
             if os.path.isabs(best_rec):
                 return best_rec, os.path.basename(best_rec)
@@ -142,7 +198,10 @@ class FileExecutor:
         3. 最高命中占比小于 0.6。
         """
         rec_path, rec_name = self.get_recommendation(file_path)
-        top_folder, top_hit, total_hit = self.db.get_recommendation_stats(file_path)
+        matched_rule = first_match(file_path, self.rules)
+        if matched_rule and matched_rule.action == "移动到" and matched_rule.target:
+            return rec_path, rec_name, False
+        top_folder, top_hit, total_hit = self._recommendation_stats(file_path)
 
         if not top_folder:
             return rec_path, rec_name, True
@@ -150,6 +209,38 @@ class FileExecutor:
         confidence = (top_hit / total_hit) if total_hit > 0 else 0.0
         is_weak = top_hit < 2 or confidence < 0.6
         return rec_path, rec_name, is_weak
+
+    def get_recommendation_details(self, file_path: str) -> dict:
+        """Return explainable recommendation evidence for the UI."""
+        rec_path, rec_name, weak = self.get_recommendation_with_confidence(file_path)
+        matched_rule = first_match(file_path, self.rules)
+        if matched_rule and matched_rule.action == "移动到" and matched_rule.target:
+            return {
+                "path": rec_path,
+                "name": rec_name,
+                "source": "rule",
+                "reason": f"匹配规则：{matched_rule.rule_name}",
+                "confidence": None,
+                "weak": False,
+            }
+        _, top_hit, total_hit = self._recommendation_stats(file_path)
+        if total_hit > 0:
+            return {
+                "path": rec_path,
+                "name": rec_name,
+                "source": "history",
+                "reason": f"根据 {total_hit} 次历史操作",
+                "confidence": int(round((top_hit / total_hit) * 100)),
+                "weak": weak,
+            }
+        return {
+            "path": rec_path,
+            "name": rec_name,
+            "source": "extension",
+            "reason": "根据文件扩展名提供的本地建议",
+            "confidence": None,
+            "weak": True,
+        }
 
     def get_extension_target_dir(self, file_path: str, base_dir: str | None = None) -> tuple[str, str]:
         """按文件扩展名 + 年月返回归档目录（扫描批量场景专用）。"""
@@ -204,33 +295,6 @@ class FileExecutor:
             target_path = os.path.join(target_dir, f"{base_name}({counter}){ext}")
             counter += 1
         return target_path
-
-    def _check_and_add_git(self, file_path: str, target_dir: str):
-        """若目标目录位于 Git 仓库内，尝试自动 git add。"""
-        def _find_repo_root(start_dir: str) -> str:
-            cur = os.path.abspath(start_dir)
-            while True:
-                if os.path.isdir(os.path.join(cur, ".git")):
-                    return cur
-                parent = os.path.dirname(cur)
-                if parent == cur:
-                    return ""
-                cur = parent
-
-        repo_root = _find_repo_root(target_dir)
-        if not repo_root:
-            return
-
-        try:
-            subprocess.run(
-                ["git", "add", file_path],
-                cwd=repo_root,
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-        except Exception as exc:
-            logging.error(f"Git add 失败（忽略，不影响主流程）: {exc}")
 
     def _push_history(self, record: ActionRecord) -> None:
         self.history.append(record)
@@ -301,15 +365,12 @@ for ($i = 0; $i -lt 40; $i++) {{
 
 $targetDirNorm = Normalize-PathText $targetDir
 $candidatesStrict = @()
-$candidatesLoose = @()
 
 foreach ($it in @($bin.Items())) {{
     $name = $bin.GetDetailsOf($it, $nameCol)
     if ($name -ne $targetName) {{
         continue
     }}
-
-    $candidatesLoose += $it
 
     $orig = $bin.GetDetailsOf($it, $origCol)
     if ((Normalize-PathText $orig) -eq $targetDirNorm) {{
@@ -324,9 +385,6 @@ foreach ($it in $candidatesStrict) {{
 
 if (-not $ok) {{
     # 兜底：某些系统 Original Location 列读取不稳定，改为同名尝试。
-    foreach ($it in $candidatesLoose) {{
-        if (Try-RestoreItem $it) {{ $ok = $true; break }}
-    }}
 }}
 
 if ($ok -or (Test-Path $target)) {{ Write-Output 'OK' }} else {{ Write-Output 'MISS' }}
@@ -437,28 +495,49 @@ if ($ok -or (Test-Path $target)) {{ Write-Output 'OK' }} else {{ Write-Output 'M
         1. move: 普通移动。
         2. new: 新建目标文件夹后移动。
         """
+        unique_input: list[str] = []
+        seen_input: set[str] = set()
+        for raw in file_paths:
+            if not raw:
+                continue
+            key = os.path.normcase(os.path.abspath(raw))
+            if key not in seen_input:
+                seen_input.add(key)
+                unique_input.append(raw)
+        self.last_move_result = MoveResult(requested=len(unique_input))
+
         if not os.path.exists(target_dir):
             try:
                 os.makedirs(target_dir, exist_ok=True)
             except Exception as exc:
                 logging.error(f"创建目标目录失败: {target_dir}, err={exc}")
+                self.last_move_result.failed.extend(unique_input)
+                for source in unique_input:
+                    self.db.record_operation(source, target_dir, action_type, "failed", str(exc))
                 return False
 
-        moved_pairs: list[tuple[str, str]] = []
+        moved_pairs: list[tuple[str, str, int]] = []
         target_dir_abs = os.path.abspath(target_dir)
 
-        for src_path in self._unique_existing_paths(file_paths):
+        existing_paths = self._unique_existing_paths(unique_input)
+        existing_keys = {os.path.normcase(os.path.abspath(path)) for path in existing_paths}
+        self.last_move_result.failed.extend(
+            path for path in unique_input if os.path.normcase(os.path.abspath(path)) not in existing_keys
+        )
+
+        for src_path in existing_paths:
             try:
+                matched_rule = first_match(src_path, self.rules)
                 file_name = os.path.basename(src_path)
                 safe_target_path = self._get_safe_target_path(target_dir, file_name)
 
                 # 防御：源和目标同路径时跳过，避免 shutil.move 抛错。
                 if os.path.normcase(os.path.abspath(src_path)) == os.path.normcase(os.path.abspath(safe_target_path)):
                     logging.info(f"源目标同路径，跳过: {src_path}")
+                    self.last_move_result.skipped.append(src_path)
                     continue
 
                 shutil.move(src_path, safe_target_path)
-                moved_pairs.append((src_path, safe_target_path))
 
                 # 软件自身移动后立即登记，避免 watcher 重复触发
                 try:
@@ -466,30 +545,53 @@ if ($ok -or (Test-Path $target)) {{ Write-Output 'OK' }} else {{ Write-Output 'M
                 except Exception as pool_exc:
                     logging.error(f"登记已处理池失败（不影响主流程）: {safe_target_path}, err={pool_exc}")
 
+                operation_id = self.db.record_operation(src_path, safe_target_path, action_type)
+                if not operation_id:
+                    try:
+                        shutil.move(safe_target_path, src_path)
+                    except Exception as rollback_exc:
+                        logging.critical(
+                            "历史写入失败且文件回滚失败: src=%s, target=%s, err=%s",
+                            src_path,
+                            safe_target_path,
+                            rollback_exc,
+                        )
+                    self.last_move_result.failed.append(src_path)
+                    continue
+                moved_pairs.append((src_path, safe_target_path, int(operation_id)))
                 self.db.record_habit(src_path, target_dir_abs)
-                self.db.record_operation(src_path, safe_target_path, action_type)
+                self._recommendation_stats_cache.pop(os.path.splitext(src_path)[1].lower(), None)
+                self._record_rule_hit(matched_rule)
+                self.last_move_result.succeeded.append(src_path)
             except Exception as exc:
                 logging.error(f"移动失败: {src_path}, err={exc}")
+                self.last_move_result.failed.append(src_path)
+                self.db.record_operation(src_path, target_dir_abs, action_type, "failed", str(exc))
 
         if not moved_pairs:
             return False
 
         self._push_history(ActionRecord(action_type=action_type, items=moved_pairs))
-        self._check_and_add_git(moved_pairs[0][1], target_dir_abs)
         return True
 
     def delete_files_to_trash(self, file_paths: list[str]) -> int:
         """一键删除：直接移入系统回收站。"""
-        deleted_pairs: list[tuple[str, str]] = []
+        deleted_pairs: list[tuple[str, str, int]] = []
 
         for path in self._unique_existing_paths(file_paths):
             try:
                 send2trash(path)
                 marker = "RECYCLE_BIN"
-                self.db.record_operation(path, marker, "delete")
-                deleted_pairs.append((path, marker))
+                operation_id = self.db.record_operation(path, marker, "delete")
+                if not operation_id:
+                    restored = self._restore_from_recycle_bin(path)
+                    if not restored:
+                        logging.critical("删除后历史写入失败且无法自动恢复: %s", path)
+                    continue
+                deleted_pairs.append((path, marker, int(operation_id)))
             except Exception as exc:
                 logging.error(f"删除到回收站失败: {path}, err={exc}")
+                self.db.record_operation(path, "RECYCLE_BIN", "delete", "failed", str(exc))
 
         if deleted_pairs:
             self._push_history(ActionRecord(action_type="delete", items=deleted_pairs))
@@ -505,12 +607,14 @@ if ($ok -or (Test-Path $target)) {{ Write-Output 'OK' }} else {{ Write-Output 'M
         if not self.history:
             return False, "暂无可撤销操作"
 
-        last_action = self.history.pop()
+        last_action = self.history[-1]
 
         reverted = 0
+        remaining_items: list[tuple[str, str, int]] = []
         target_dirs_involved = set()
 
-        for original_src, current_target in reversed(last_action.items):
+        for item in reversed(last_action.items):
+            original_src, current_target, operation_id = item
             try:
                 if last_action.action_type == "delete":
                     if self._restore_from_recycle_bin(original_src):
@@ -519,10 +623,14 @@ if ($ok -or (Test-Path $target)) {{ Write-Output 'OK' }} else {{ Write-Output 'M
                         except Exception as pool_exc:
                             logging.error(f"撤销删除后登记已处理池失败（不影响主流程）: {original_src}, err={pool_exc}")
                         self.db.record_operation("RECYCLE_BIN", original_src, "undo")
+                        self.db.mark_operation_undone(operation_id)
                         reverted += 1
+                    else:
+                        remaining_items.append(item)
                     continue
 
                 if not os.path.exists(current_target):
+                    remaining_items.append(item)
                     continue
 
                 original_dir = os.path.dirname(original_src)
@@ -540,9 +648,11 @@ if ($ok -or (Test-Path $target)) {{ Write-Output 'OK' }} else {{ Write-Output 'M
                     logging.error(f"撤销后登记已处理池失败（不影响主流程）: {safe_revert_path}, err={pool_exc}")
 
                 self.db.record_operation(current_target, safe_revert_path, "undo")
+                self.db.mark_operation_undone(operation_id)
                 reverted += 1
             except Exception as exc:
                 logging.error(f"撤销单文件失败: {current_target}, err={exc}")
+                remaining_items.append(item)
 
         for folder in target_dirs_involved:
             try:
@@ -553,6 +663,10 @@ if ($ok -or (Test-Path $target)) {{ Write-Output 'OK' }} else {{ Write-Output 'M
 
         if reverted == 0:
             return False, "未能撤销（目标文件可能已被手动移动或删除）"
+        if remaining_items:
+            last_action.items = list(reversed(remaining_items))
+            return True, f"已撤销 {reverted} 个文件，{len(remaining_items)} 个仍可重试"
+        self.history.pop()
         return True, f"已撤销 {reverted} 个文件"
 
     def undo_last_batch(self):
@@ -578,8 +692,9 @@ if ($ok -or (Test-Path $target)) {{ Write-Output 'OK' }} else {{ Write-Output 'M
             op_type = (op.get("op_type") or "").strip().lower()
             old_path = (op.get("old_path") or "").strip()
             new_path = (op.get("new_path") or "").strip()
+            operation_id = int(op.get("id") or 0)
 
-            if op_type == "undo":
+            if op_type == "undo" or (op.get("status") or "completed") != "completed" or op.get("undone_at"):
                 skipped += 1
                 continue
 
@@ -594,6 +709,8 @@ if ($ok -or (Test-Path $target)) {{ Write-Output 'OK' }} else {{ Write-Output 'M
                         except Exception as pool_exc:
                             logging.error(f"历史撤销删除登记已处理池失败（不影响主流程）: {old_path}, err={pool_exc}")
                         self.db.record_operation("RECYCLE_BIN", old_path, "undo")
+                        if operation_id:
+                            self.db.mark_operation_undone(operation_id)
                         reverted += 1
                     else:
                         skipped += 1
@@ -625,6 +742,8 @@ if ($ok -or (Test-Path $target)) {{ Write-Output 'OK' }} else {{ Write-Output 'M
                     logging.error(f"历史撤销登记已处理池失败（不影响主流程）: {safe_revert_path}, err={pool_exc}")
 
                 self.db.record_operation(new_path, safe_revert_path, "undo")
+                if operation_id:
+                    self.db.mark_operation_undone(operation_id)
                 reverted += 1
             except Exception as exc:
                 logging.error(f"历史撤销失败: old={old_path}, new={new_path}, err={exc}")

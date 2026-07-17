@@ -8,6 +8,8 @@ import time
 import threading
 import tempfile
 import re
+import copy
+from pathlib import Path
 from urllib.parse import urlparse
 from typing import Optional
 import requests
@@ -17,22 +19,36 @@ from PyQt6.QtGui import QAction, QIcon
 from PyQt6.QtCore import Qt, QObject, pyqtSignal, QTimer, QLockFile, QDir, QPoint, QSize, QEvent, QRect
 
 import config as cfg
+from logging_setup import configure_logging
 from watcher import start_watcher, stop_watcher
-from ui import ToastNotification, SuccessToast, ScanResultDialog, get_current_theme
+from ui import ToastNotification, SuccessToast, ScanResultDialog, get_current_theme, themed_question
 import ui as ui_module
 from executor import FileExecutor
 from onboarding import OnboardingWizard
 from settings_dialog import SettingsDialog
 from history_dialog import HistoryDialog
 from database import HabitDatabase
+from file_scanner import scan_files
+from credential_store import (
+    CONFIG_MARKER,
+    is_real_secret,
+    load_api_key,
+    load_update_token,
+    store_api_key,
+    store_update_token,
+)
+from update_security import (
+    extract_sha256,
+    is_trusted_https_url,
+    validate_update_info,
+    verify_sha256,
+    verify_windows_authenticode,
+)
 from app.llm.llm_router import build_default_router
 from workspace_redesign import ModernWorkspaceWindow
+from rules_page import DEFAULT_RULES
 
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - [%(threadName)s] - %(levelname)s - %(message)s',
-    datefmt='%Y-%m-%d %H:%M:%S'
-)
+configure_logging(cfg.get_app_data_dir(), console=not getattr(sys, "frozen", False))
 
 APP_VERSION = "1.5.0"
 UPDATE_CHECK_DELAY_MS = 8000
@@ -40,13 +56,21 @@ UPDATE_CHECK_DELAY_MS = 8000
 
 def _default_update_config() -> dict:
     return {
-        "provider": "gitee",
-        "owner": "Upp365",
+        "provider": "github",
+        "owner": "03Wan",
         "repo": "Autosorter",
         "access_token": "",
         "manifest_url": "",
         "asset_name": "Autosorter.exe",
         "check_timeout_seconds": 12,
+        "trusted_download_hosts": [
+            "github.com",
+            "api.github.com",
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com",
+        ],
+        "max_package_mb": 200,
+        "signer_subject": "",
     }
 
 
@@ -69,16 +93,20 @@ def _resolve_theme_dark_flag(theme_name: str) -> bool:
 
 def _runtime_base_dir() -> str:
     if getattr(sys, "frozen", False):
-        # 打包后将运行配置放到 exe 同目录，方便携带与迁移。
+        # 仅用于定位程序自身资源；用户配置始终由 config.py 放入用户数据目录。
         return os.path.dirname(os.path.abspath(sys.executable))
     return os.path.dirname(os.path.abspath(__file__))
 
 
-RUNTIME_CONFIG_FILE = os.path.join(_runtime_base_dir(), "config.json")
-USER_INIT_MARKER_FILE = os.path.join(_runtime_base_dir(), ".autosorter_user_initialized")
+RUNTIME_CONFIG_FILE = cfg.get_user_data_file("config.json")
+USER_INIT_MARKER_FILE = cfg.get_user_data_file(".autosorter_user_initialized")
 SHOW_ALL_SIGNAL_FILE = os.path.join(QDir.tempPath(), "Autosorter.show_all.signal")
-INSTALLED_EXE_FILE = os.path.join(_runtime_base_dir(), "Autosorter", "Autosorter.exe")
-INSTALL_META_FILE = os.path.join(_runtime_base_dir(), "install_meta.json")
+_user_program_root = os.path.join(
+    os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"),
+    "Programs",
+)
+INSTALLED_EXE_FILE = os.path.join(_user_program_root, "Autosorter", "Autosorter.exe")
+INSTALL_META_FILE = cfg.get_user_data_file("install_meta.json")
 _single_instance_lock: Optional[QLockFile] = None
 SCAN_EXECUTABLE_EXTENSIONS = {
     ".exe", ".msi", ".bat", ".cmd", ".com", ".scr", ".ps1", ".vbs", ".jar"
@@ -91,6 +119,18 @@ def _version_key(version: str) -> tuple[int, ...]:
         return (0,)
     parts = [int(x) for x in re.findall(r"\d+", cleaned)]
     return tuple(parts) if parts else (0,)
+
+
+def _initial_rules_for_runtime(
+    runtime_config: dict | None, known_folders: dict[str, str] | None = None
+) -> tuple[list[dict], bool]:
+    """Return persisted rules; seed defaults only for a truly missing setting."""
+    if not isinstance(runtime_config, dict):
+        return [], False
+    if "rules" not in runtime_config:
+        return _default_rules_for_known_folders(known_folders or get_user_known_folders()), True
+    rules = runtime_config.get("rules")
+    return (copy.deepcopy(rules), False) if isinstance(rules, list) else ([], False)
 
 
 def _is_newer_version(current_version: str, latest_version: str) -> bool:
@@ -124,16 +164,19 @@ def _load_installed_executable_path() -> str:
 def _save_installed_executable_path(path: str):
     try:
         os.makedirs(os.path.dirname(INSTALL_META_FILE), exist_ok=True)
-        with open(INSTALL_META_FILE, "w", encoding="utf-8") as f:
-            json.dump({"installed_exe": path}, f, ensure_ascii=False, indent=2)
+        cfg.atomic_write_text(
+            INSTALL_META_FILE,
+            json.dumps({"installed_exe": path}, ensure_ascii=False, indent=2),
+        )
     except Exception as e:
         logging.warning(f"写入安装路径元数据失败: {e}")
 
 
 def _normalize_install_dir(raw_dir: str) -> str:
-    path = os.path.abspath((raw_dir or "").strip())
-    if not path:
+    raw_dir = (raw_dir or "").strip()
+    if not raw_dir:
         return ""
+    path = os.path.abspath(raw_dir)
     if os.path.basename(path).lower() != "autosorter":
         path = os.path.join(path, "Autosorter")
     return path
@@ -152,10 +195,20 @@ def _load_install_dir_from_runtime(runtime_config: dict | None) -> str:
     return _normalize_install_dir(str(install_cfg.get("install_dir", "")))
 
 
+def _is_safe_install_dir(path: str) -> bool:
+    """Reject protected app-store locations accidentally persisted by legacy builds."""
+    if not path:
+        return False
+    normalized = os.path.normcase(os.path.abspath(path))
+    components = {component.lower() for component in Path(normalized).parts}
+    return bool(normalized) and "windowsapps" not in components
+
+
 def _resolve_install_target_exe(current_exe: str, runtime_config: dict | None = None) -> str:
     saved = _load_installed_executable_path().strip()
     default_target = os.path.abspath(INSTALLED_EXE_FILE)
-    preferred_dir = _load_install_dir_from_runtime(runtime_config) or _default_install_dir()
+    configured_dir = _load_install_dir_from_runtime(runtime_config)
+    preferred_dir = configured_dir if _is_safe_install_dir(configured_dir) else _default_install_dir()
     preferred_target = os.path.join(preferred_dir, "Autosorter.exe")
 
     current_exe = os.path.abspath(current_exe)
@@ -163,8 +216,18 @@ def _resolve_install_target_exe(current_exe: str, runtime_config: dict | None = 
         _save_installed_executable_path(current_exe)
         return current_exe
 
+    # 安装元数据是可恢复的缓存，不是授权来源。旧版本曾允许它把下一次
+    # 启动导向任意历史路径（包括受保护的 WindowsApps 目录），从而让首次
+    # 启动陷入“复制失败—后台继续运行”的循环。只接受与当前用户选择的
+    # 安装目录完全一致的 Autosorter.exe；其余情况安全地回退到首选目录。
     if saved:
-        return os.path.abspath(saved)
+        normalized_saved = os.path.abspath(saved)
+        if (
+            os.path.basename(normalized_saved).lower() == "autosorter.exe"
+            and os.path.normcase(os.path.dirname(normalized_saved)) == os.path.normcase(preferred_dir)
+        ):
+            return normalized_saved
+        logging.warning("忽略不匹配当前安装目录的历史安装路径元数据")
 
     if os.path.normcase(current_exe) == os.path.normcase(default_target):
         _save_installed_executable_path(default_target)
@@ -190,7 +253,7 @@ def ensure_installed_executable(runtime_config: dict | None = None) -> bool:
         target_dir = os.path.dirname(target_exe)
         os.makedirs(target_dir, exist_ok=True)
 
-        # 先将本次引导结果写入目标目录，避免重启后因缺少运行配置再次进入引导页。
+        # 运行配置只写入用户数据目录；安装目录仅保存程序文件，避免泄露凭据。
         if isinstance(runtime_config, dict):
             try:
                 install_cfg = runtime_config.get("installation", {})
@@ -198,23 +261,10 @@ def ensure_installed_executable(runtime_config: dict | None = None) -> bool:
                     install_cfg = {}
                 install_cfg["install_dir"] = target_dir
                 runtime_config["installation"] = install_cfg
-
-                target_runtime_file = os.path.join(target_dir, "config.json")
-                with open(target_runtime_file, "w", encoding="utf-8") as f:
-                    json.dump(runtime_config, f, ensure_ascii=False, indent=2)
-
-                target_marker_file = os.path.join(target_dir, ".autosorter_user_initialized")
-                with open(target_marker_file, "w", encoding="utf-8") as f:
-                    f.write("initialized")
+                if not save_runtime_config(runtime_config):
+                    raise OSError("保存安装目录设置失败")
             except Exception as cfg_err:
                 logging.warning(f"写入目标运行配置失败: {cfg_err}")
-
-        try:
-            target_meta = os.path.join(target_dir, "install_meta.json")
-            with open(target_meta, "w", encoding="utf-8") as f:
-                json.dump({"installed_exe": target_exe}, f, ensure_ascii=False, indent=2)
-        except Exception as meta_err:
-            logging.warning(f"写入目标安装元数据失败: {meta_err}")
 
         source_dir = os.path.dirname(current_exe)
         source_inner = os.path.join(source_dir, "_internal")
@@ -222,34 +272,12 @@ def ensure_installed_executable(runtime_config: dict | None = None) -> bool:
             shutil.copytree(source_dir, target_dir, dirs_exist_ok=True)
         else:
             shutil.copy2(current_exe, target_exe)
-            # onefile 模式下同步迁移运行配置，确保配置和 exe 放在同一目录。
-            sidecar_files = ["config.json", ".autosorter_user_initialized", "install_meta.json"]
-            for name in sidecar_files:
-                src = os.path.join(source_dir, name)
-                dst = os.path.join(target_dir, name)
-                if os.path.exists(src):
-                    try:
-                        shutil.copy2(src, dst)
-                    except Exception as copy_err:
-                        logging.warning(f"复制运行配置失败({name}): {copy_err}")
 
         _save_installed_executable_path(target_exe)
         if _single_instance_lock is not None:
             _single_instance_lock.unlock()
             _single_instance_lock = None
         subprocess.Popen([target_exe], cwd=target_dir)
-
-        # 安装切换成功后，清理源目录中的运行侧边文件，避免用户看到重复记录。
-        source_dir = os.path.dirname(current_exe)
-        if os.path.normcase(source_dir) != os.path.normcase(target_dir):
-            for name in ("config.json", ".autosorter_user_initialized", "install_meta.json"):
-                stale_path = os.path.join(source_dir, name)
-                if not os.path.exists(stale_path):
-                    continue
-                try:
-                    os.remove(stale_path)
-                except Exception as cleanup_err:
-                    logging.warning(f"清理源目录残留文件失败({name}): {cleanup_err}")
 
         return True
     except Exception as e:
@@ -277,7 +305,9 @@ def get_user_known_folders():
     dirs = {
         "Downloads": os.path.join(home, "Downloads"),
         "Desktop": os.path.join(home, "Desktop"),
-        "Documents": os.path.join(home, "Documents")
+        "Documents": os.path.join(home, "Documents"),
+        "Pictures": os.path.join(home, "Pictures"),
+        "Videos": os.path.join(home, "Videos"),
     }
     if sys.platform == 'win32':
         import winreg
@@ -296,9 +326,40 @@ def get_user_known_folders():
                     v, _ = winreg.QueryValueEx(key, "{374DE290-123F-4565-9164-39C4925E467B}")
                     dirs["Downloads"] = os.path.expandvars(v)
                 except Exception: pass
+                try:
+                    v, _ = winreg.QueryValueEx(key, "My Pictures")
+                    dirs["Pictures"] = os.path.expandvars(v)
+                except Exception: pass
+                try:
+                    v, _ = winreg.QueryValueEx(key, "My Video")
+                    dirs["Videos"] = os.path.expandvars(v)
+                except Exception: pass
         except Exception as e:
             logging.error(f"注册表解析异常，防御性回退: {e}")
     return dirs
+
+
+def _default_rules_for_known_folders(known_folders: dict[str, str]) -> list[dict]:
+    """Create portable first-run rules from Windows' real known-folder paths."""
+    documents = known_folders.get("Documents") or str(Path.home() / "Documents")
+    pictures = known_folders.get("Pictures") or str(Path.home() / "Pictures")
+    videos = known_folders.get("Videos") or str(Path.home() / "Videos")
+    target_by_rule_name = {
+        "PDF → 文档/论文": os.path.join(documents, "论文"),
+        "Word → 文档/工作": os.path.join(documents, "工作"),
+        "Excel → 财务/报表": os.path.join(documents, "财务", "报表"),
+        "图片 → 图片/手机照片": os.path.join(pictures, "手机照片"),
+        "压缩包 → 压缩包": os.path.join(documents, "压缩包"),
+        "视频 → 媒体/视频": videos,
+        "下载文件夹 → 下载归档": os.path.join(documents, "下载归档"),
+        "微信接收文件 → 微信文件": os.path.join(documents, "微信文件"),
+    }
+    rules = copy.deepcopy(DEFAULT_RULES)
+    for rule in rules:
+        target = target_by_rule_name.get(rule.get("name"))
+        if target:
+            rule["target"] = target
+    return rules
 
 
 def load_runtime_config() -> dict:
@@ -307,18 +368,58 @@ def load_runtime_config() -> dict:
     try:
         with open(RUNTIME_CONFIG_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
-            return data if isinstance(data, dict) else {}
+            if not isinstance(data, dict):
+                return {}
+            llm = data.get("llm") if isinstance(data.get("llm"), dict) else {}
+            stored_value = str(llm.get("api_key") or "").strip()
+            migrated = is_real_secret(stored_value) and store_api_key(stored_value)
+            secret = load_api_key()
+            llm["api_key"] = secret
+            data["llm"] = llm
+            update = data.get("update") if isinstance(data.get("update"), dict) else {}
+            token_value = str(update.get("access_token") or "").strip()
+            migrated_token = is_real_secret(token_value) and store_update_token(token_value)
+            update["access_token"] = load_update_token()
+            data["update"] = update
+            if migrated or migrated_token:
+                save_runtime_config(data)
+            return data
     except Exception as e:
         logging.error(f"读取 config.json 失败: {e}")
         return {}
 
 
-def save_runtime_config(data: dict):
+def save_runtime_config(data: dict) -> bool:
     try:
-        with open(RUNTIME_CONFIG_FILE, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
+        payload = json.loads(json.dumps(data, ensure_ascii=False))
+        llm = payload.get("llm") if isinstance(payload.get("llm"), dict) else None
+        if llm is not None:
+            api_key = str(llm.get("api_key") or "").strip()
+            if is_real_secret(api_key):
+                if not store_api_key(api_key):
+                    logging.error("配置未保存：API Key 无法写入系统凭据库")
+                    return False
+                llm["api_key"] = CONFIG_MARKER
+            elif load_api_key():
+                llm["api_key"] = CONFIG_MARKER
+        update = payload.get("update") if isinstance(payload.get("update"), dict) else None
+        if update is not None:
+            access_token = str(update.get("access_token") or "").strip()
+            if is_real_secret(access_token):
+                if not store_update_token(access_token):
+                    logging.error("配置未保存：更新访问令牌无法写入系统凭据库")
+                    return False
+                update["access_token"] = CONFIG_MARKER
+            elif load_update_token():
+                update["access_token"] = CONFIG_MARKER
+        cfg.atomic_write_text(
+            RUNTIME_CONFIG_FILE,
+            json.dumps(payload, ensure_ascii=False, indent=2),
+        )
+        return True
     except Exception as e:
         logging.error(f"保存 config.json 失败: {e}")
+        return False
 
 
 def has_user_initialized() -> bool:
@@ -327,8 +428,7 @@ def has_user_initialized() -> bool:
 
 def mark_user_initialized():
     try:
-        with open(USER_INIT_MARKER_FILE, "w", encoding="utf-8") as f:
-            f.write("initialized")
+        cfg.atomic_write_text(USER_INIT_MARKER_FILE, "initialized")
     except Exception as e:
         logging.error(f"写入初始化标记失败: {e}")
 
@@ -401,6 +501,10 @@ def apply_runtime_startup_preferences(controller, runtime_config: dict):
 
 class FileReadySignaler(QObject):
     file_ready = pyqtSignal(str)
+    llm_recommendation_ready = pyqtSignal(object, str)
+    update_check_finished = pyqtSignal(object, bool, str)
+    update_download_finished = pyqtSignal(object, str, str)
+    scan_finished = pyqtSignal(list, str, str)
 
 
 class DetachableTabBar(QTabBar):
@@ -1272,12 +1376,21 @@ class MainController(QObject):
         self.workspace_window: Optional[UnifiedWorkspaceWindow] = None
         self.db = HabitDatabase()
 
-        self.executor = FileExecutor(target_dir)
+        initial_rules, seeded_default_rules = _initial_rules_for_runtime(
+            self.runtime_config, get_user_known_folders()
+        )
+        if seeded_default_rules:
+            self.runtime_config["rules"] = copy.deepcopy(initial_rules)
+            if not save_runtime_config(self.runtime_config):
+                logging.warning("首次默认规则写入失败；本次运行仍会使用内存中的默认规则")
+        self.executor = FileExecutor(target_dir, initial_rules)
+        self.executor.rules_changed_callback = self._persist_rule_stats
         self.llm_router = self._build_llm_router()
         self.dnd_mode = False
         self.monitoring_enabled = True
         self._update_check_in_progress = False
         self._update_download_in_progress = False
+        self._scan_in_progress = False
 
         buf_ms = cfg.get_buffer_ms(app_config)
         self.buffer_timer = QTimer(self)
@@ -1287,6 +1400,10 @@ class MainController(QObject):
 
         self.signaler = FileReadySignaler()
         self.signaler.file_ready.connect(self.on_file_arrived_in_main_thread)
+        self.signaler.llm_recommendation_ready.connect(self._apply_llm_recommendation)
+        self.signaler.update_check_finished.connect(self._on_update_check_finished)
+        self.signaler.update_download_finished.connect(self._on_update_download_finished)
+        self.signaler.scan_finished.connect(self._on_scan_finished)
 
         self.show_all_signal_timer = QTimer(self)
         self.show_all_signal_timer.setInterval(800)
@@ -1375,14 +1492,33 @@ class MainController(QObject):
         if not isinstance(update_cfg, dict):
             update_cfg = {}
         defaults = _default_update_config()
+        trusted_hosts = update_cfg.get("trusted_download_hosts", defaults["trusted_download_hosts"])
+        if not isinstance(trusted_hosts, list):
+            trusted_hosts = defaults["trusted_download_hosts"]
+        provider = str(update_cfg.get("provider", defaults["provider"]) or defaults["provider"]).strip().lower()
+        owner = str(update_cfg.get("owner", defaults["owner"]) or defaults["owner"]).strip()
+        repo = str(update_cfg.get("repo", defaults["repo"]) or defaults["repo"]).strip()
+        access_token = str(update_cfg.get("access_token", defaults["access_token"]) or defaults["access_token"]).strip()
+
+        # Migrate the previous official Gitee defaults in memory. A Gitee token
+        # must never be forwarded to GitHub, so it is intentionally discarded.
+        if provider == "gitee" and owner.lower() == "upp365" and repo.lower() == "autosorter":
+            provider = defaults["provider"]
+            owner = defaults["owner"]
+            repo = defaults["repo"]
+            access_token = ""
+            trusted_hosts = defaults["trusted_download_hosts"]
         return {
-            "provider": str(update_cfg.get("provider", defaults["provider"]) or defaults["provider"]).strip().lower(),
-            "owner": str(update_cfg.get("owner", defaults["owner"]) or defaults["owner"]).strip(),
-            "repo": str(update_cfg.get("repo", defaults["repo"]) or defaults["repo"]).strip(),
-            "access_token": str(update_cfg.get("access_token", defaults["access_token"]) or defaults["access_token"]).strip(),
+            "provider": provider,
+            "owner": owner,
+            "repo": repo,
+            "access_token": access_token,
             "manifest_url": str(update_cfg.get("manifest_url", defaults["manifest_url"]) or defaults["manifest_url"]).strip(),
             "asset_name": str(update_cfg.get("asset_name", defaults["asset_name"]) or defaults["asset_name"]).strip(),
             "check_timeout_seconds": max(5, min(30, int(update_cfg.get("check_timeout_seconds", defaults["check_timeout_seconds"]) or defaults["check_timeout_seconds"]))),
+            "trusted_download_hosts": [str(host).strip().lower() for host in trusted_hosts if str(host).strip()],
+            "max_package_mb": max(1, min(500, int(update_cfg.get("max_package_mb", defaults["max_package_mb"]) or defaults["max_package_mb"]))),
+            "signer_subject": str(update_cfg.get("signer_subject", defaults["signer_subject"]) or "").strip(),
         }
 
     def _has_update_source(self, update_cfg: dict) -> bool:
@@ -1413,45 +1549,41 @@ class MainController(QObject):
         def _worker():
             try:
                 info = self._fetch_latest_release_info(update_cfg)
-
-                def _on_ui_done():
-                    try:
-                        if not info:
-                            if manual:
-                                self.tray_icon.showMessage("检查更新", "未获取到可用更新信息")
-                            return
-
-                        latest_version = str(info.get("version", "")).strip()
-                        if not latest_version:
-                            if manual:
-                                self.tray_icon.showMessage("检查更新", "更新源返回数据不完整（缺少版本号）")
-                            return
-
-                        if _is_newer_version(APP_VERSION, latest_version):
-                            self._prompt_update_available(info, manual=manual)
-                        elif manual:
-                            self.tray_icon.showMessage("检查更新", f"当前已是最新版本 v{APP_VERSION}")
-                    finally:
-                        self._update_check_in_progress = False
-
-                QTimer.singleShot(0, _on_ui_done)
+                self.signaler.update_check_finished.emit(info, manual, "")
             except Exception as e:
                 logging.error(f"检查更新失败: {e}")
-
-                def _on_ui_error():
-                    self._update_check_in_progress = False
-                    if manual:
-                        self.tray_icon.showMessage("检查更新", "检查更新失败，请稍后重试")
-
-                QTimer.singleShot(0, _on_ui_error)
+                self.signaler.update_check_finished.emit(None, manual, str(e))
 
         threading.Thread(target=_worker, name="update-check", daemon=True).start()
+
+    def _on_update_check_finished(self, info: object, manual: bool, error: str):
+        self._update_check_in_progress = False
+        if error:
+            if manual:
+                self.tray_icon.showMessage("检查更新", "检查更新失败，请稍后重试")
+            return
+        if not isinstance(info, dict):
+            if manual:
+                self.tray_icon.showMessage("检查更新", "未获取到可用更新信息")
+            return
+        latest_version = str(info.get("version", "")).strip()
+        if not latest_version:
+            if manual:
+                self.tray_icon.showMessage("检查更新", "更新源返回数据不完整（缺少版本号）")
+            return
+        if _is_newer_version(APP_VERSION, latest_version):
+            self._prompt_update_available(info, manual=manual)
+        elif manual:
+            self.tray_icon.showMessage("检查更新", f"当前已是最新版本 v{APP_VERSION}")
 
     def _fetch_latest_release_info(self, update_cfg: dict) -> Optional[dict]:
         timeout = float(update_cfg.get("check_timeout_seconds", 12) or 12)
         manifest_url = (update_cfg.get("manifest_url") or "").strip()
 
         if manifest_url:
+            trusted_hosts = update_cfg.get("trusted_download_hosts") or []
+            if not is_trusted_https_url(manifest_url, trusted_hosts):
+                raise ValueError("更新清单地址必须使用 HTTPS 且属于可信域名")
             resp = requests.get(manifest_url, timeout=timeout)
             resp.raise_for_status()
             data = resp.json()
@@ -1464,6 +1596,7 @@ class MainController(QObject):
                 "version": version,
                 "download_url": download_url,
                 "notes": notes,
+                "sha256": str(data.get("sha256") or "").strip(),
             }
 
         owner = (update_cfg.get("owner") or "").strip()
@@ -1472,9 +1605,14 @@ class MainController(QObject):
             return None
 
         token = (update_cfg.get("access_token") or "").strip()
-        params = {"access_token": token} if token else None
-        api = f"https://gitee.com/api/v5/repos/{owner}/{repo}/releases/latest"
-        resp = requests.get(api, params=params, timeout=timeout)
+        headers = {
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        api = f"https://api.github.com/repos/{owner}/{repo}/releases/latest"
+        resp = requests.get(api, headers=headers, timeout=timeout)
         resp.raise_for_status()
         release = resp.json()
         if not isinstance(release, dict):
@@ -1505,6 +1643,7 @@ class MainController(QObject):
                     break
 
         download_url = ""
+        checksum = str(chosen.get("sha256") or "").strip() if isinstance(chosen, dict) else ""
         if isinstance(chosen, dict):
             for key in ("browser_download_url", "download_url", "url"):
                 value = str(chosen.get(key) or "").strip()
@@ -1512,10 +1651,42 @@ class MainController(QObject):
                     download_url = value
                     break
 
+        if not checksum and download_url:
+            checksum_names = {f"{expected_name}.sha256", "sha256sums", "sha256sums.txt"}
+            checksum_asset = next(
+                (
+                    item
+                    for item in assets
+                    if isinstance(item, dict)
+                    and str(item.get("name") or "").strip().lower() in checksum_names
+                ),
+                None,
+            )
+            checksum_url = ""
+            if checksum_asset:
+                for key in ("browser_download_url", "download_url", "url"):
+                    checksum_url = str(checksum_asset.get(key) or "").strip()
+                    if checksum_url:
+                        break
+            trusted_hosts = update_cfg.get("trusted_download_hosts") or []
+            if checksum_url and is_trusted_https_url(checksum_url, trusted_hosts):
+                with requests.get(checksum_url, headers=headers, timeout=timeout, stream=True) as checksum_response:
+                    checksum_response.raise_for_status()
+                    if int(checksum_response.headers.get("Content-Length") or 0) <= 16 * 1024:
+                        payload = bytearray()
+                        for chunk in checksum_response.iter_content(chunk_size=4096):
+                            payload.extend(chunk)
+                            if len(payload) > 16 * 1024:
+                                payload.clear()
+                                break
+                        if payload:
+                            checksum = extract_sha256(payload.decode("utf-8", errors="replace"), expected_name)
+
         return {
             "version": latest_version,
             "download_url": download_url,
             "notes": notes,
+            "sha256": checksum,
         }
 
     def _prompt_update_available(self, info: dict, manual: bool):
@@ -1528,6 +1699,15 @@ class MainController(QObject):
                 self.tray_icon.showMessage("检查更新", "已发现新版本，但未找到可下载的安装包")
             return
 
+        update_cfg = self._get_update_config()
+        security_errors = validate_update_info(info, update_cfg.get("trusted_download_hosts") or [])
+        if not update_cfg.get("signer_subject"):
+            security_errors.append("未配置可信发布者证书主题")
+        if security_errors:
+            self.tray_icon.showMessage("安全更新不可用", security_errors[0])
+            logging.error("拒绝不满足安全策略的更新: %s", "; ".join(security_errors))
+            return
+
         note_preview = notes[:160].replace("\n", " ") if notes else "暂无更新说明"
         title = "发现新版本"
         body = (
@@ -1537,13 +1717,7 @@ class MainController(QObject):
             "是否立即下载并更新？"
         )
 
-        choice = QMessageBox.question(
-            None,
-            title,
-            body,
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.Yes,
-        )
+        choice = themed_question(None, title, body)
 
         if choice == QMessageBox.StandardButton.Yes:
             self._download_and_install_update(info)
@@ -1563,6 +1737,7 @@ class MainController(QObject):
         def _worker():
             update_dir = tempfile.mkdtemp(prefix="autosorter_update_")
             try:
+                update_cfg = self._get_update_config()
                 download_url = str(info.get("download_url") or "").strip()
                 parsed = urlparse(download_url)
                 file_name = os.path.basename(parsed.path) or "Autosorter_update.exe"
@@ -1570,30 +1745,30 @@ class MainController(QObject):
                     file_name = "Autosorter_update.exe"
                 new_exe = os.path.join(update_dir, file_name)
 
+                max_bytes = int(update_cfg.get("max_package_mb", 200)) * 1024 * 1024
+                downloaded = 0
                 with requests.get(download_url, stream=True, timeout=60) as resp:
                     resp.raise_for_status()
+                    declared_size = int(resp.headers.get("Content-Length") or 0)
+                    if declared_size > max_bytes:
+                        raise ValueError("更新包超过允许的大小限制")
                     with open(new_exe, "wb") as f:
                         for chunk in resp.iter_content(chunk_size=1024 * 256):
                             if chunk:
+                                downloaded += len(chunk)
+                                if downloaded > max_bytes:
+                                    raise ValueError("更新包超过允许的大小限制")
                                 f.write(chunk)
 
-                def _on_download_ok():
-                    self._update_download_in_progress = False
-                    latest_version = str(info.get("version") or "").strip()
-                    choice = QMessageBox.question(
-                        None,
-                        "更新包下载完成",
-                        f"v{latest_version} 已下载完成。\n是否现在安装并重启应用？",
-                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                        QMessageBox.StandardButton.Yes,
-                    )
-                    if choice == QMessageBox.StandardButton.Yes:
-                        if not self._apply_downloaded_update(new_exe):
-                            self.tray_icon.showMessage("自动更新", "自动安装失败，请手动替换可执行文件")
-                    else:
-                        self.tray_icon.showMessage("自动更新", f"已下载更新包：{new_exe}")
-
-                QTimer.singleShot(0, _on_download_ok)
+                if not verify_sha256(new_exe, str(info.get("sha256") or "")):
+                    raise ValueError("更新包 SHA-256 校验失败")
+                signature_ok, signature_message = verify_windows_authenticode(
+                    new_exe,
+                    str(update_cfg.get("signer_subject") or ""),
+                )
+                if not signature_ok:
+                    raise ValueError(signature_message)
+                self.signaler.update_download_finished.emit(info, new_exe, "")
             except Exception as e:
                 logging.error(f"下载更新包失败: {e}")
                 try:
@@ -1601,13 +1776,26 @@ class MainController(QObject):
                 except Exception:
                     pass
 
-                def _on_download_error():
-                    self._update_download_in_progress = False
-                    self.tray_icon.showMessage("自动更新", "下载更新包失败，请稍后重试")
-
-                QTimer.singleShot(0, _on_download_error)
+                self.signaler.update_download_finished.emit(info, "", str(e))
 
         threading.Thread(target=_worker, name="update-download", daemon=True).start()
+
+    def _on_update_download_finished(self, info: object, new_exe: str, error: str):
+        self._update_download_in_progress = False
+        if error or not new_exe:
+            self.tray_icon.showMessage("自动更新", "更新包下载或安全验证失败")
+            return
+        latest_version = str(info.get("version") or "").strip() if isinstance(info, dict) else ""
+        choice = themed_question(
+            None,
+            "更新包验证完成",
+            f"v{latest_version} 已通过来源、哈希和数字签名验证。\n是否现在安装并重启应用？",
+        )
+        if choice == QMessageBox.StandardButton.Yes:
+            if not self._apply_downloaded_update(new_exe):
+                self.tray_icon.showMessage("自动更新", "自动安装失败，更新包未被执行")
+        else:
+            self.tray_icon.showMessage("自动更新", "已取消安装，更新包不会自动执行")
 
     def _apply_downloaded_update(self, new_exe: str) -> bool:
         if sys.platform != "win32" or not getattr(sys, "frozen", False):
@@ -1620,37 +1808,59 @@ class MainController(QObject):
 
         try:
             current_exe = os.path.abspath(sys.executable)
-            script_name = f"autosorter_apply_update_{int(time.time())}.bat"
+            script_name = f"autosorter_apply_update_{int(time.time())}.ps1"
             script_path = os.path.join(tempfile.gettempdir(), script_name)
 
             script = [
-                "@echo off",
-                "setlocal",
-                f'set "NEW_EXE={new_exe}"',
-                f'set "TARGET_EXE={current_exe}"',
-                "timeout /t 2 /nobreak >nul",
-                "set RETRIES=0",
-                ":retry",
-                "copy /y \"%NEW_EXE%\" \"%TARGET_EXE%\" >nul",
-                "if errorlevel 1 (",
-                "  set /a RETRIES+=1",
-                "  if %RETRIES% GEQ 12 goto fail",
-                "  timeout /t 1 /nobreak >nul",
-                "  goto retry",
-                ")",
-                "start \"\" \"%TARGET_EXE%\"",
-                "del /f /q \"%NEW_EXE%\" >nul 2>nul",
-                "del /f /q \"%~f0\" >nul 2>nul",
-                "exit /b 0",
-                ":fail",
-                "start \"\" \"%TARGET_EXE%\"",
-                "exit /b 1",
+                "param([Parameter(Mandatory=$true)][string]$NewExe, [Parameter(Mandatory=$true)][string]$TargetExe)",
+                "$ErrorActionPreference = 'Stop'",
+                "$stage = \"$TargetExe.new\"",
+                "$backup = \"$TargetExe.previous\"",
+                "Start-Sleep -Seconds 2",
+                "try {",
+                "  Copy-Item -LiteralPath $NewExe -Destination $stage -Force",
+                "  if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force }",
+                "  Move-Item -LiteralPath $TargetExe -Destination $backup -Force",
+                "  try {",
+                "    Move-Item -LiteralPath $stage -Destination $TargetExe -Force",
+                "  } catch {",
+                "    Move-Item -LiteralPath $backup -Destination $TargetExe -Force",
+                "    throw",
+                "  }",
+                "  Start-Process -FilePath $TargetExe -WorkingDirectory (Split-Path -Parent $TargetExe)",
+                "  Remove-Item -LiteralPath $NewExe -Force -ErrorAction SilentlyContinue",
+                "} catch {",
+                "  if (-not (Test-Path -LiteralPath $TargetExe) -and (Test-Path -LiteralPath $backup)) {",
+                "    Move-Item -LiteralPath $backup -Destination $TargetExe -Force -ErrorAction SilentlyContinue",
+                "  }",
+                "  if (Test-Path -LiteralPath $TargetExe) {",
+                "    Start-Process -FilePath $TargetExe -WorkingDirectory (Split-Path -Parent $TargetExe)",
+                "  }",
+                "} finally {",
+                "  Remove-Item -LiteralPath $stage -Force -ErrorAction SilentlyContinue",
+                "  Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue",
+                "}",
             ]
 
-            with open(script_path, "w", encoding="utf-8") as f:
+            with open(script_path, "w", encoding="utf-8-sig") as f:
                 f.write("\r\n".join(script))
 
-            subprocess.Popen(["cmd", "/c", script_path], creationflags=subprocess.CREATE_NO_WINDOW)
+            subprocess.Popen(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    script_path,
+                    "-NewExe",
+                    new_exe,
+                    "-TargetExe",
+                    current_exe,
+                ],
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
             self.quit_app()
             return True
         except Exception as e:
@@ -1682,7 +1892,7 @@ class MainController(QObject):
             self.tray_icon.setIcon(QIcon(icon_path))
         else:
             self.tray_icon.setIcon(QApplication.style().standardIcon(QStyle.StandardPixmap.SP_DriveHDIcon))
-        self.tray_icon.setToolTip(f"Autosorter v{APP_VERSION}")
+        self.tray_icon.setToolTip("Autosorter")
 
         self.tray_menu = QMenu()
 
@@ -1691,18 +1901,18 @@ class MainController(QObject):
         self.tray_menu.addAction(version_action)
         self.tray_menu.addSeparator()
 
-        show_all_action = QAction("🪟 打开工作台", self)
+        show_all_action = QAction("打开工作台", self)
         show_all_action.triggered.connect(self.show_all_interfaces)
         self.tray_menu.addAction(show_all_action)
 
         self.tray_menu.addSeparator()
 
-        self.dnd_action = QAction("🔕 勿扰模式（暂停弹窗）", self)
+        self.dnd_action = QAction("勿扰模式（暂停弹窗）", self)
         self.dnd_action.setCheckable(True)
         self.dnd_action.toggled.connect(self.toggle_dnd)
         self.tray_menu.addAction(self.dnd_action)
 
-        self.monitor_action = QAction("🛰️ 目录监听：运行中", self)
+        self.monitor_action = QAction("目录监听：运行中", self)
         self.monitor_action.setCheckable(True)
         self.monitor_action.setChecked(True)
         self.monitor_action.toggled.connect(self.toggle_monitoring)
@@ -1710,23 +1920,23 @@ class MainController(QObject):
 
         self.tray_menu.addSeparator()
 
-        self.startup_action = QAction("🚀 开机自动后台启动", self)
+        self.startup_action = QAction("开机自动后台启动", self)
         self.startup_action.setCheckable(True)
         self.startup_action.setChecked(self.check_startup())
         self.startup_action.toggled.connect(self.toggle_startup)
         self.tray_menu.addAction(self.startup_action)
 
-        shortcut_action = QAction("📌 创建桌面快捷方式", self)
+        shortcut_action = QAction("创建桌面快捷方式", self)
         shortcut_action.triggered.connect(self.create_desktop_shortcut)
         self.tray_menu.addAction(shortcut_action)
 
-        update_action = QAction("🔄 检查更新", self)
+        update_action = QAction("检查更新", self)
         update_action.triggered.connect(lambda: self.check_for_updates(manual=True))
         self.tray_menu.addAction(update_action)
 
         self.tray_menu.addSeparator()
 
-        quit_action = QAction("🛑 退出 Autosorter", self)
+        quit_action = QAction("退出 Autosorter", self)
         quit_action.triggered.connect(self.quit_app)
         self.tray_menu.addAction(quit_action)
 
@@ -1811,6 +2021,18 @@ class MainController(QObject):
         self.tray_icon.showMessage("设置已应用", f"正在监控 {len(new_dirs)} 个目录")
         logging.info(f"配置已热更新，重新监控: {new_dirs}")
 
+    def on_rules_changed(self, rules: list[dict]):
+        """保存规则并立即应用到本地分类执行链。"""
+        if not isinstance(rules, list):
+            return
+        self.executor.set_rules(rules)
+        self.runtime_config["rules"] = rules
+        save_runtime_config(self.runtime_config)
+
+    def _persist_rule_stats(self, rules: list[dict]):
+        self.runtime_config["rules"] = rules
+        save_runtime_config(self.runtime_config)
+
     # ────────────── 主题切换 ──────────────
 
     def set_theme_mode(self, mode: str, notify: bool = True):
@@ -1842,29 +2064,38 @@ class MainController(QObject):
         """全面扫描逻辑。如果 target_dir 为空则扫描默认监控目录，否则扫描指定目录。"""
         scan_dirs = [target_dir] if target_dir else self.watch_dirs
         source_label = target_dir if target_dir else "所有默认监控目录"
-        
+
+        if self._scan_in_progress:
+            self.tray_icon.showMessage("扫描进行中", "请等待当前扫描完成")
+            return
         logging.info(f"启动全面文件扫描: {source_label}")
         # 兼容旧配置：即使用户历史 allowed_extensions 未更新，也支持扫描常见可执行文件。
         valid_exts = cfg.get_allowed_extensions(self.app_config) | SCAN_EXECUTABLE_EXTENSIONS
         exclude = set(cfg.get_exclude_patterns(self.app_config))
 
-        found_files = []
-        for w_dir in scan_dirs:
-            if not os.path.exists(w_dir): continue
-            for item in os.listdir(w_dir):
-                if any(pat in item for pat in exclude): continue
-                full_path = os.path.join(w_dir, item)
-                if os.path.isfile(full_path):
-                    _, ext = os.path.splitext(full_path)
-                    if ext.lower() in valid_exts and not item.startswith('~$'):
-                        found_files.append(full_path)
+        self._scan_in_progress = True
+        self.tray_icon.showMessage("正在扫描", "扫描会在后台运行，你可以继续使用 Autosorter")
 
+        def _worker():
+            try:
+                found_files = scan_files(scan_dirs, valid_exts, exclude)
+                self.signaler.scan_finished.emit(found_files, str(source_label), "")
+            except Exception as exc:
+                logging.exception("扫描失败")
+                self.signaler.scan_finished.emit([], str(source_label), str(exc))
+
+        threading.Thread(target=_worker, name="file-scan", daemon=True).start()
+
+    def _on_scan_finished(self, found_files: list[str], source_label: str, error: str):
+        self._scan_in_progress = False
+        if error:
+            self.tray_icon.showMessage("扫描失败", "部分目录无法扫描，请查看诊断日志")
+            return
         if not found_files:
-            self.tray_icon.showMessage("捷报", "所有文件都整整齐齐，无需归类！")
+            self.tray_icon.showMessage("扫描完成", "没有发现需要整理的文件")
             if self.workspace_window:
                 self.workspace_window.refresh_scan_tab([], source_label)
             return
-
         self.open_workspace("scan")
         if self.workspace_window:
             self.workspace_window.refresh_scan_tab(found_files, source_label)
@@ -1900,7 +2131,7 @@ class MainController(QObject):
             if hasattr(self, "monitor_action"):
                 self.monitor_action.blockSignals(True)
                 self.monitor_action.setChecked(True)
-                self.monitor_action.setText("🛰️ 目录监听：运行中")
+                self.monitor_action.setText("目录监听：运行中")
                 self.monitor_action.blockSignals(False)
             if notify:
                 self.tray_icon.showMessage("监听已开启", f"正在监控 {len(self.watch_dirs)} 个目录")
@@ -1916,7 +2147,7 @@ class MainController(QObject):
             if hasattr(self, "monitor_action"):
                 self.monitor_action.blockSignals(True)
                 self.monitor_action.setChecked(False)
-                self.monitor_action.setText("🛰️ 目录监听：已暂停")
+                self.monitor_action.setText("目录监听：已暂停")
                 self.monitor_action.blockSignals(False)
             if notify:
                 self.tray_icon.showMessage("监听已暂停", "已停止后台目录监听")
@@ -1959,6 +2190,10 @@ class MainController(QObject):
                 pass
             self.active_toast = None
 
+        matched_rule = self.executor.get_rule_match(files[0])
+        if matched_rule and matched_rule.action == "进入待整理":
+            self.on_batch_dispatch_from_toast(files)
+            return
         rec_path, rec_name, _ = self.executor.get_recommendation_with_confidence(files[0])
         toast_auto_close = cfg.get_toast_auto_close_seconds(self.app_config)
         toast = ToastNotification(files, rec_name, rec_path, auto_close_seconds=toast_auto_close)
@@ -1989,22 +2224,34 @@ class MainController(QObject):
             return
 
         bucket: dict[str, list[str]] = {}
+        deferred: list[str] = []
         for fp in files:
             if not fp or not os.path.exists(fp):
                 continue
-            target, _ = self.executor.get_extension_target_dir(fp, base_dir=os.path.dirname(fp))
+            matched_rule = self.executor.get_rule_match(fp)
+            if matched_rule and matched_rule.action == "进入待整理":
+                deferred.append(fp)
+                continue
+            target, _ = self.executor.get_recommendation(fp)
             bucket.setdefault(target, []).append(fp)
 
         moved_total = 0
+        failed_total = 0
         for target_dir, fps in bucket.items():
             if self.executor.move_files(fps, target_dir, action_type="move"):
-                moved_total += len(fps)
+                moved_total += len(self.executor.last_move_result.succeeded)
+            failed_total += len(self.executor.last_move_result.failed)
 
         if moved_total > 0:
             self.show_success_toast()
-            self.tray_icon.showMessage("扩展名分类完成", f"已按扩展名和年月归类 {moved_total} 个文件")
-        else:
-            self.tray_icon.showMessage("处理失败", "未成功按扩展名分类并按年月归类，文件可能已不存在或被占用")
+            detail = f"已根据规则、历史或文件类型整理 {moved_total} 个文件"
+            if failed_total:
+                detail += f"，另有 {failed_total} 个失败并保留在原位置"
+            self.tray_icon.showMessage("分类完成" if not failed_total else "部分分类完成", detail)
+        elif not deferred:
+            self.tray_icon.showMessage("处理失败", "未成功整理文件，文件可能已不存在或被占用")
+        if deferred:
+            self.on_batch_dispatch_from_toast(deferred)
 
     def _request_llm_recommendation_async(self, file_path: str, toast: ToastNotification):
         if not self.llm_router:
@@ -2024,19 +2271,7 @@ class MainController(QObject):
         file_name = os.path.basename(file_path)
 
         def _on_llm_done(folder_name: str):
-            def _apply():
-                try:
-                    if toast is not self.active_toast:
-                        return
-                    if not toast.isVisible():
-                        return
-                    final_name = (folder_name or "混沌收集箱").strip()
-                    final_path = os.path.join(self.target_dir, final_name)
-                    toast.update_recommendation(final_name, final_path, source="AI")
-                except Exception as e:
-                    logging.error(f"LLM 推荐回填失败: {e}")
-
-            QTimer.singleShot(0, _apply)
+            self.signaler.llm_recommendation_ready.emit(toast, folder_name)
 
         try:
             self.llm_router.classify_file_async_with_callback(
@@ -2047,6 +2282,20 @@ class MainController(QObject):
         except Exception as e:
             logging.error(f"提交异步 LLM 请求失败: {e}")
             toast.mark_llm_request_failed("LLM 请求提交失败，请稍后重试")
+
+    def _apply_llm_recommendation(self, toast: ToastNotification, folder_name: str):
+        """Apply a worker result on the Qt main thread via a queued signal."""
+        try:
+            if toast is not self.active_toast or not toast.isVisible():
+                return
+            final_name = (folder_name or "混沌收集箱").strip()
+            final_path = os.path.join(self.target_dir, final_name)
+            toast.update_recommendation(final_name, final_path, source="AI")
+        except RuntimeError:
+            # The toast may have been deleted while the request was in flight.
+            return
+        except Exception as e:
+            logging.error(f"LLM 推荐回填失败: {e}")
 
     def on_perform_move(self, files, target_path):
         if self.executor.move_files(files, target_path, action_type="move"):
@@ -2065,20 +2314,39 @@ class MainController(QObject):
         if not files: return
         if self.executor.move_files(files, target_path, action_type="move"):
             self.show_success_toast()
-            self.tray_icon.showMessage("功德圆满", f"已将 {len(files)} 个散落文件收编！")
+            result = self.executor.last_move_result
+            detail = f"已整理 {len(result.succeeded)} 个文件"
+            if result.failed:
+                detail += f"，{len(result.failed)} 个失败并保留在原位置"
+            self.tray_icon.showMessage("整理完成" if not result.failed else "部分整理完成", detail)
             self.open_explorer(target_path)
         else:
             self.tray_icon.showMessage("处理失败", "批量归类未成功，文件可能已不存在或被占用")
 
     def on_delete_files(self, files):
         """承接 UI 删除信号：统一由执行层移入回收站并写入历史。"""
-        if not files:
+        existing_files = [path for path in files if path and os.path.exists(path)]
+        if not existing_files:
             return
 
-        deleted_count = self.executor.delete_files_to_trash(files)
+        preview_names = [os.path.basename(path) for path in existing_files[:3]]
+        preview = "\n".join(f"• {name}" for name in preview_names)
+        if len(existing_files) > 3:
+            preview += f"\n• 以及另外 {len(existing_files) - 3} 个文件"
+        choice = themed_question(
+            None,
+            "确认移入回收站",
+            f"即将把 {len(existing_files)} 个文件移入系统回收站：\n\n{preview}\n\n"
+            "可在 Autosorter 历史记录中尝试撤销；能否恢复取决于系统回收站状态。",
+        )
+        if choice != QMessageBox.StandardButton.Yes:
+            self.tray_icon.showMessage("已取消", "没有删除任何文件")
+            return
+
+        deleted_count = self.executor.delete_files_to_trash(existing_files)
 
         if deleted_count > 0:
-            self.tray_icon.showMessage("已删除（可撤销）", f"共记录 {deleted_count} 条删除历史")
+            self.tray_icon.showMessage("已移入回收站", f"共处理 {deleted_count} 个文件，可在历史记录中尝试撤销")
         else:
             self.tray_icon.showMessage("删除失败", "没有成功删除任何文件，可能文件已不存在或被占用")
 
@@ -2214,6 +2482,9 @@ class MainController(QObject):
         self.start_monitoring(notify=False)
         self.show_all_signal_timer.start()
         self.schedule_auto_update_check()
+        # 桌面应用首次启动必须可见。此前仅初始化托盘与监听器，主工作台
+        # 从未打开，用户会误以为程序启动失败。
+        self.open_workspace("scan", show_all_tabs=True)
 
     def stop(self):
         self.show_all_signal_timer.stop()
@@ -2236,6 +2507,10 @@ class MainController(QObject):
 #  程序入口
 # ════════════════════════════════════
 if __name__ == "__main__":
+    local_dev_mode = "--dev" in sys.argv
+    if local_dev_mode:
+        sys.argv = [arg for arg in sys.argv if arg != "--dev"]
+
     if not acquire_single_instance_lock():
         logging.info("检测到 Autosorter 已在运行，本次启动将退出")
         try:
@@ -2263,7 +2538,7 @@ if __name__ == "__main__":
     kf = get_user_known_folders()
     runtime_config, did_onboarding = ensure_runtime_onboarding(kf)
 
-    if ensure_installed_executable(runtime_config):
+    if not local_dev_mode and ensure_installed_executable(runtime_config):
         sys.exit(0)
 
     # 运行时配置中的监听目录优先
@@ -2283,7 +2558,8 @@ if __name__ == "__main__":
 
     target_dir = cfg.get_target_dir(app_config)
     if not target_dir:
-        target_dir = os.path.join(_runtime_base_dir(), "Autosorter_Archive")
+        documents_dir = kf.get("Documents") or str(Path.home() / "Documents")
+        target_dir = os.path.join(documents_dir, "Autosorter Archive")
         cfg.set_target_dir(app_config, target_dir)
         cfg.save_config(app_config)
 
@@ -2299,6 +2575,8 @@ if __name__ == "__main__":
         apply_runtime_startup_preferences(controller, runtime_config)
 
     controller.start()
+    if local_dev_mode:
+        QTimer.singleShot(250, controller.show_all_interfaces)
 
     try:
         sys.exit(app.exec())

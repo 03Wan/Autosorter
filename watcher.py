@@ -4,6 +4,7 @@ import os
 import threading
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Callable, Iterable, Optional
 
@@ -238,16 +239,9 @@ def is_valid_file_event(
         if base_name.startswith(".") or lower_name.startswith(TEMP_PREFIXES):
             return False
 
-        path_lower = file_path.lower()
-        if (
-            "appdata" in path_lower
-            or "\\temp\\" in path_lower
-            or "/temp/" in path_lower
-            or ".cache" in path_lower
-            or "\\.git\\" in path_lower
-            or "/.git/" in path_lower
-            or "node_modules" in path_lower
-        ):
+        path_lower = os.path.normpath(file_path).replace("\\", "/").casefold()
+        path_parts = set(path_lower.split("/"))
+        if path_parts.intersection({".cache", ".git", "node_modules"}):
             return False
 
         if exclude_patterns:
@@ -281,7 +275,12 @@ def _can_open_for_append(file_path: str) -> bool:
         return False
 
 
-def wait_for_file_ready(file_path: str, poll_seconds: int = 1) -> bool:
+def wait_for_file_ready(
+    file_path: str,
+    poll_seconds: float = 1,
+    timeout_seconds: float = 300,
+    cancel_event: threading.Event | None = None,
+) -> bool:
     """
     每秒轮询文件状态，直到“解除占用 + 写入稳定”。
 
@@ -292,9 +291,15 @@ def wait_for_file_ready(file_path: str, poll_seconds: int = 1) -> bool:
     """
     last_signature = None
     stable_rounds = 0
+    started_at = time.monotonic()
 
     while True:
         try:
+            if cancel_event is not None and cancel_event.is_set():
+                return False
+            if time.monotonic() - started_at >= timeout_seconds:
+                logging.warning("等待文件就绪超时，取消处理: %s", file_path)
+                return False
             if not os.path.exists(file_path):
                 logging.warning(f"等待就绪时文件消失，取消处理: {file_path}")
                 return False
@@ -409,8 +414,12 @@ class DownloadEventHandler(FileSystemEventHandler):
         self.exclude_patterns = {p.strip().lower() for p in (exclude_patterns or []) if p and p.strip()}
         self._last_modified_ts: dict[str, float] = {}
         self._modified_cooldown_seconds = 1.0
+        self._stop_event = threading.Event()
+        self._ready_workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix="watcher-ready")
 
     def stop(self) -> None:
+        self._stop_event.set()
+        self._ready_workers.shutdown(wait=True, cancel_futures=True)
         try:
             self.buffer_queue.stop()
         except Exception as exc:
@@ -439,19 +448,19 @@ class DownloadEventHandler(FileSystemEventHandler):
                     return
                 self._inflight_paths.add(norm)
 
-            threading.Thread(
-                target=self._wait_and_enqueue,
-                args=(file_path, norm),
-                daemon=True,
-                name="watcher-wait-ready",
-            ).start()
+            self._ready_workers.submit(self._wait_and_enqueue, file_path, norm)
         except Exception as exc:
             logging.exception(f"提交候选文件异常: {file_path}, err={exc}")
 
     def _wait_and_enqueue(self, file_path: str, norm: str) -> None:
         try:
             logging.info(f"检测到文件事件，进入每秒轮询等待就绪: {file_path}")
-            ready = wait_for_file_ready(file_path, poll_seconds=1)
+            ready = wait_for_file_ready(
+                file_path,
+                poll_seconds=1,
+                timeout_seconds=300,
+                cancel_event=self._stop_event,
+            )
             if not ready:
                 return
 
@@ -467,6 +476,7 @@ class DownloadEventHandler(FileSystemEventHandler):
             try:
                 with self._inflight_lock:
                     self._inflight_paths.discard(norm)
+                    self._last_modified_ts.pop(norm, None)
             except Exception as exc:
                 logging.exception(f"清理 inflight 状态失败: {file_path}, err={exc}")
 

@@ -4,22 +4,23 @@ import json
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QWidget, QCheckBox, QStackedWidget, QFrame, QLineEdit,
-    QComboBox, QFileDialog, QListWidget, QListWidgetItem
+    QComboBox, QFileDialog, QListWidget, QListWidgetItem, QMessageBox,
+    QScrollArea,
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QPoint
-from PyQt6.QtGui import QGuiApplication, QIcon
+from PyQt6.QtGui import QGuiApplication, QIcon, QPixmap
 
-from ui import get_current_theme, get_app_icon_path, FONT_TITLE, BUTTON_HEIGHT
+from ui import get_current_theme, get_app_icon_path, get_asset_path, FONT_TITLE, BUTTON_HEIGHT
+from credential_store import CONFIG_MARKER, store_api_key
 
 
 def _runtime_base_dir() -> str:
     if getattr(sys, "frozen", False):
-        # 打包后统一将运行配置放在 exe 同目录。
+        # 仅用于定位打包资源；用户配置保存在系统用户数据目录。
         return os.path.dirname(os.path.abspath(sys.executable))
     return os.path.dirname(os.path.abspath(__file__))
 
 
-RUNTIME_CONFIG_FILE = os.path.join(_runtime_base_dir(), "config.json")
 PROVIDERS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config", "llm_providers.json")
 
 
@@ -85,10 +86,25 @@ class QuickOnboardingDialog(QDialog):
                 background-color: {theme['list_bg']};
                 border: 1px solid {theme['border_color']};
                 border-radius: 10px;
-                padding: 10px;
+                padding: 10px 40px 10px 12px;
                 color: {theme['text_color']};
                 font-size: 13px;
             }}
+            QComboBox::drop-down {{
+                subcontrol-origin: padding; subcontrol-position: top right; width: 34px;
+                background: {theme['panel_bg'] if 'panel_bg' in theme else theme['bg_color']};
+                border: none; border-left: 1px solid {theme['border_color']};
+                border-top-right-radius: 9px; border-bottom-right-radius: 9px;
+            }}
+            QComboBox::drop-down:hover {{ background: {theme['list_select']}; }}
+            QComboBox::down-arrow {{ width: 10px; height: 10px; }}
+            QComboBox QAbstractItemView {{
+                background-color: {theme['list_bg']}; color: {theme['text_color']};
+                border: 1px solid {theme['border_color']}; border-radius: 8px;
+                outline: none; padding: 6px; show-decoration-selected: 1;
+                selection-background-color: {theme['list_select']}; selection-color: {theme['text_color']};
+            }}
+            QComboBox QAbstractItemView::item {{ min-height: 30px; padding: 7px 10px; border-radius: 5px; }}
             QPushButton {{
                 background-color: {theme['btn_bg']};
                 border: 1px solid {theme['border_color']};
@@ -252,42 +268,42 @@ def _make_wizard_stylesheet(theme: dict) -> str:
         #rootCard {{
             background-color: {theme['panel_bg'] if 'panel_bg' in theme else theme['bg_color']};
             border: 1px solid {theme['border_color']};
-            border-radius: 18px;
+            border-radius: 12px;
         }}
         #headerBar {{
             background-color: {theme['list_select']};
-            border-top-left-radius: 18px;
-            border-top-right-radius: 18px;
+            border-top-left-radius: 12px;
+            border-top-right-radius: 12px;
         }}
         #navBar {{
             border-top: 1px solid {theme['border_color']};
-            border-bottom-left-radius: 18px;
-            border-bottom-right-radius: 18px;
+            border-bottom-left-radius: 12px;
+            border-bottom-right-radius: 12px;
         }}
         QLabel {{
             background: transparent;
             border: none;
         }}
         QLabel#stepTitle {{
-            font-size: 32px;
-            font-weight: 900;
-            color: {theme['accent']};
+            font-size: 28px;
+            font-weight: 700;
+            color: {theme['text_color']};
             padding-bottom: 6px;
         }}
         QLabel#stepBody {{
-            font-size: 18px;
+            font-size: 16px;
             color: {theme['btn_cancel_txt']};
             line-height: 1.55;
         }}
         QLabel#cardBody {{
-            font-size: 17px;
+            font-size: 15px;
             color: {theme['text_color']};
             line-height: 1.55;
         }}
         QFrame#guideCard {{
             border: 1px solid rgba(127, 127, 127, 0.24);
             border-radius: 12px;
-            background: rgba(255, 255, 255, 0.03);
+            background: {theme['list_bg']};
         }}
         QPushButton {{
             background-color: {theme['btn_bg']};
@@ -338,11 +354,26 @@ def _make_wizard_stylesheet(theme: dict) -> str:
             background-color: {theme['list_bg']};
             border: 1px solid {theme['border_color']};
             border-radius: 8px;
-            padding: 8px 10px;
+            padding: 8px 40px 8px 12px;
             color: {theme['text_color']};
             font-size: 16px;
             min-height: 42px;
         }}
+        QComboBox::drop-down {{
+            subcontrol-origin: padding; subcontrol-position: top right; width: 34px;
+            background: {theme['panel_bg'] if 'panel_bg' in theme else theme['bg_color']};
+            border: none; border-left: 1px solid {theme['border_color']};
+            border-top-right-radius: 7px; border-bottom-right-radius: 7px;
+        }}
+        QComboBox::drop-down:hover {{ background: {theme['list_select']}; }}
+        QComboBox::down-arrow {{ width: 10px; height: 10px; }}
+        QComboBox QAbstractItemView {{
+            background-color: {theme['list_bg']}; color: {theme['text_color']};
+            border: 1px solid {theme['border_color']}; border-radius: 8px;
+            outline: none; padding: 6px; show-decoration-selected: 1;
+            selection-background-color: {theme['list_select']}; selection-color: {theme['text_color']};
+        }}
+        QComboBox QAbstractItemView::item {{ min-height: 30px; padding: 7px 10px; border-radius: 5px; }}
         QFrame#divider {{
             background-color: {theme['border_color']};
         }}
@@ -406,13 +437,10 @@ class OnboardingWizard(QDialog):
         if icon_path:
             self.setWindowIcon(QIcon(icon_path))
         self.setWindowTitle("Autosorter 首次引导")
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setWindowFlags(
-            Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.Window
-        )
-        self.resize(980, 740)
-        self.setMinimumSize(900, 680)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
+        self.setWindowFlags(Qt.WindowType.Window)
+        self.resize(900, 680)
+        self.setMinimumSize(760, 480)
         self._center()
 
         theme = get_current_theme()
@@ -434,7 +462,7 @@ class OnboardingWizard(QDialog):
         header.setFixedHeight(60)
         h_layout = QHBoxLayout(header)
         h_layout.setContentsMargins(12, 0, 10, 0)
-        self.lbl_header = QLabel("  欢迎使用 Autosorter")
+        self.lbl_header = QLabel("  Autosorter · 首次设置")
         self.lbl_header.setStyleSheet(f"font-size: {FONT_TITLE}px; font-weight: 900; color: {theme['text_color']}; background: transparent; border: none;")
         h_layout.addWidget(self.lbl_header)
         h_layout.addStretch()
@@ -453,6 +481,9 @@ class OnboardingWizard(QDialog):
         self.btn_min.clicked.connect(self.showMinimized)
         self.btn_max.clicked.connect(self._toggle_max_restore)
         self.btn_close.clicked.connect(self.close)
+        self.btn_min.hide()
+        self.btn_max.hide()
+        self.btn_close.hide()
         h_layout.addWidget(self.btn_min)
         h_layout.addWidget(self.btn_max)
         h_layout.addWidget(self.btn_close)
@@ -460,10 +491,14 @@ class OnboardingWizard(QDialog):
 
         # 页面容器
         self.stack = QStackedWidget()
-        self.stack.addWidget(self._build_page1())
-        self.stack.addWidget(self._build_page2())
-        self.stack.addWidget(self._build_page3())
-        self.stack.addWidget(self._build_page4())
+        for page in (self._build_page1(), self._build_page2(), self._build_page3(), self._build_page4()):
+            scroll = QScrollArea()
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
+            scroll.setWidgetResizable(True)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+            scroll.setWidget(page)
+            self.stack.addWidget(scroll)
         root_layout.addWidget(self.stack, stretch=1)
 
         # 底部导航栏
@@ -513,11 +548,21 @@ class OnboardingWizard(QDialog):
         layout.setContentsMargins(44, 30, 44, 22)
         layout.setSpacing(14)
 
-        layout.addWidget(self._section_title("第 1 步：功能导览"))
+        layout.addWidget(self._section_title("欢迎使用 Autosorter"))
         layout.addWidget(self._body_label(
-            "Autosorter 会持续监听你选择的目录，识别新文件并自动归档，"
-            "并保留可回滚历史，让整理过程更省心。"
+            "用几分钟完成基础设置。之后，新文件会先得到清晰的整理建议，"
+            "由你确认后再移动，并保留可撤销的操作记录。"
         ))
+
+        illustration = QLabel()
+        illustration.setObjectName("welcomeIllustration")
+        asset = get_asset_path("empty_sorting_illustration.png")
+        if asset:
+            illustration.setPixmap(QPixmap(asset).scaled(
+                470, 135, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+            ))
+        illustration.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(illustration)
 
         quick_card = QFrame()
         quick_card.setObjectName("guideCard")
@@ -528,10 +573,9 @@ class OnboardingWizard(QDialog):
         quick_title.setStyleSheet("font-size: 19px; font-weight: 900;")
         quick_layout.addWidget(quick_title)
         for line in (
-            "1) 智能分类：按文件类型与内容自动给出目标位置",
-            "2) 批量整理：一键处理下载、桌面等高频来源目录",
-            "3) 可追溯：所有移动/删除都有记录，支持撤销回退",
-            "4) 实时监听：新文件到达后可选择立即分发或稍后处理",
+            "1) 自动建议：按文件类型与名称推荐目标位置",
+            "2) 确认后整理：批量处理下载、桌面等常用目录",
+            "3) 随时可撤销：每次移动都有记录，可以恢复",
         ):
             row = QLabel(line)
             row.setWordWrap(True)
@@ -556,11 +600,11 @@ class OnboardingWizard(QDialog):
             row.setWordWrap(True)
             row.setObjectName("cardBody")
             scene_layout.addWidget(row)
-        layout.addWidget(scene_card)
+        # 首屏聚焦核心价值，适用场景留到后续步骤说明，避免信息拥挤。
 
         layout.addWidget(self._body_label(
-            "接下来共 4 步：功能导览、LLM 配置、监听目录、安装路径与启动偏好。\n"
-            "完成后立即生效，后续也可在设置页随时修改。"
+            "接下来还需 3 步：智能分类服务、监听目录、安装路径与启动偏好。\n"
+            "完成后立即生效，所有选项后续都可以在设置页修改。"
         ))
         return page
 
@@ -571,8 +615,8 @@ class OnboardingWizard(QDialog):
         layout.setContentsMargins(44, 34, 44, 20)
         layout.setSpacing(14)
 
-        layout.addWidget(self._section_title("第 2 步：配置 LLM（可后续修改）"))
-        layout.addWidget(self._body_label("建议先完成提供商选择；API Key 可先留空，稍后在设置中补充。"))
+        layout.addWidget(self._section_title("连接智能分类服务"))
+        layout.addWidget(self._body_label("这一步是可选的。连接后，Autosorter 能理解文件名称并给出更准确的目标建议；也可以稍后在设置中完成。"))
 
         from PyQt6.QtWidgets import QComboBox, QLineEdit
 
@@ -584,6 +628,7 @@ class OnboardingWizard(QDialog):
 
         self.edit_api_key = QLineEdit()
         self.edit_api_key.setPlaceholderText("请输入 API Key（可先留空，后续在设置里填写）")
+        self.edit_api_key.setEchoMode(QLineEdit.EchoMode.Password)
 
         tip_provider = QLabel("LLM 提供商")
         tip_provider.setStyleSheet("font-size: 18px; font-weight: 900;")
@@ -594,7 +639,10 @@ class OnboardingWizard(QDialog):
         layout.addWidget(tip_key)
         layout.addWidget(self.edit_api_key)
 
-        security_tip = QLabel("安全提示：建议使用仅用于本应用的独立 Key，避免与其他服务混用。")
+        security_tip = QLabel(
+            "安全提示：Key 会保存到系统凭据库。启用智能分类后，Key 与待分类文件名会通过 HTTPS "
+            "发送给所选服务商；建议使用仅用于本应用的独立 Key。"
+        )
         security_tip.setWordWrap(True)
         security_tip.setStyleSheet("font-size: 14px; opacity: 0.9;")
         layout.addWidget(security_tip)
@@ -609,10 +657,10 @@ class OnboardingWizard(QDialog):
         layout.setContentsMargins(44, 34, 44, 20)
         layout.setSpacing(16)
 
-        layout.addWidget(self._section_title("第 3 步：选择监听目录"))
+        layout.addWidget(self._section_title("选择需要关注的文件夹"))
         layout.addWidget(self._body_label(
-            "勾选后，这些目录中新出现的文件会被优先纳入扫描。\n"
-            "建议至少保留下载目录，以覆盖日常主要来源。"
+            "这些位置中的新文件会进入待整理工作台。建议保留“下载”，"
+            "桌面和文档可以按你的使用习惯选择。"
         ))
 
         monitor_card = QFrame()
@@ -646,7 +694,7 @@ class OnboardingWizard(QDialog):
         layout.setContentsMargins(44, 34, 44, 20)
         layout.setSpacing(16)
 
-        layout.addWidget(self._section_title("第 4 步：安装路径与启动偏好"))
+        layout.addWidget(self._section_title("完成基础设置"))
         layout.addWidget(self._body_label(
             "确认安装目录后，程序会在目标路径放置可执行文件及其运行配置。\n"
             "你也可以在这里一次性设置启动偏好。"
@@ -694,12 +742,12 @@ class OnboardingWizard(QDialog):
         startup_title.setStyleSheet("font-size: 18px; font-weight: 900;")
         startup_layout.addWidget(startup_title)
 
-        self.cb_startup = QCheckBox("随 Windows 启动后在后台运行（推荐）")
-        self.cb_startup.setChecked(True)
+        self.cb_startup = QCheckBox("随 Windows 启动后在后台运行")
+        self.cb_startup.setChecked(False)
         startup_layout.addWidget(self.cb_startup)
 
         self.cb_shortcut = QCheckBox("在桌面创建快捷入口")
-        self.cb_shortcut.setChecked(True)
+        self.cb_shortcut.setChecked(False)
         startup_layout.addWidget(self.cb_shortcut)
 
         startup_note = QLabel("说明：以上选项仅首次安装时执行，后续可在设置页修改。")
@@ -722,9 +770,14 @@ class OnboardingWizard(QDialog):
         if not hasattr(self, "edit_install_dir") or not hasattr(self, "lbl_install_preview"):
             return
         install_dir = self.edit_install_dir.text().strip() or os.path.expanduser("~")
+        preview_dir = (
+            install_dir
+            if os.path.basename(os.path.normpath(install_dir)).lower() == "autosorter"
+            else os.path.join(install_dir, "Autosorter")
+        )
         self.lbl_install_preview.setText(
-            f"安装后将使用目录：{install_dir}\\Autosorter\n"
-            f"配置文件将与程序放在同一目录。"
+            f"安装后将使用目录：{preview_dir}\n"
+            "个人配置、规则和历史记录保存在系统用户数据目录。"
         )
 
     def _update_nav_state(self):
@@ -759,6 +812,10 @@ class OnboardingWizard(QDialog):
 
         provider = self.combo_provider.currentData() if hasattr(self, "combo_provider") else {}
         provider = provider if isinstance(provider, dict) else {}
+        api_key = self.edit_api_key.text().strip() if hasattr(self, "edit_api_key") else ""
+        if not store_api_key(api_key):
+            QMessageBox.warning(self, "无法安全保存", "API Key 无法写入系统凭据库，请检查系统凭据服务后重试。")
+            return
 
         enable_startup = self.cb_startup.isChecked()
         need_shortcut = self.cb_shortcut.isChecked()
@@ -772,7 +829,7 @@ class OnboardingWizard(QDialog):
             "watch_dirs": selected,
             "llm": {
                 "provider": provider.get("id", "openai"),
-                "api_key": self.edit_api_key.text().strip() if hasattr(self, "edit_api_key") else "",
+                "api_key": CONFIG_MARKER if api_key else "",
                 "base_url": provider.get("base_url", "https://api.openai.com/v1"),
                 "model": provider.get("default_model", "gpt-4o-mini"),
             },

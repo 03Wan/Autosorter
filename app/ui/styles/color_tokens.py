@@ -1,1 +1,0 @@
-"""Color token definitions placeholder."""
