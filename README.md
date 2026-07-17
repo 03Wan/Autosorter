@@ -1,14 +1,24 @@
 ﻿# Autosorter
 
-![License](https://img.shields.io/badge/license-MIT-blue.svg)
-![Python](https://img.shields.io/badge/python-3.8%2B-green.svg)
+<p align="center">
+  <img src="assets/app_icon.png" width="160" alt="Autosorter 应用图标">
+</p>
+
+[![CI](https://github.com/03Wan/Autosorter/actions/workflows/ci.yml/badge.svg)](https://github.com/03Wan/Autosorter/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/03Wan/Autosorter?display_name=tag)](https://github.com/03Wan/Autosorter/releases)
+![License](https://img.shields.io/badge/source-MIT%20%7C%20binary-GPLv3-blue.svg)
+![Python](https://img.shields.io/badge/python-3.10%2B-green.svg)
 ![UI](https://img.shields.io/badge/UI-PyQt6-orange.svg)
 
 当前版本：v1.5.0
 
-Autosorter 是一款跨平台桌面文件整理助手，面向 Windows、macOS 和 Linux。
+Autosorter 是一款桌面文件整理助手。当前正式支持范围是 Windows 10/11；macOS 和 Linux 仍属于实验性兼容范围。
 它的目标不是“替你手动整理一次”，而是持续把文件流转变成一个可监控、可推荐、可撤销、可回滚的工作流。
 程序会在后台监听新文件，给出归类建议，你可以一键处理，也可以进入工作台统一处理批量文件。
+
+- 源代码：[GitHub 仓库](https://github.com/03Wan/Autosorter)
+- 版本下载：[GitHub Releases](https://github.com/03Wan/Autosorter/releases)
+- 问题反馈：[GitHub Issues](https://github.com/03Wan/Autosorter/issues)
 
 ## 平台支持
 
@@ -109,7 +119,7 @@ python main.py
 
 ## 配置说明
 
-Autosorter 使用两类配置：
+Autosorter 使用两类配置，均保存在用户数据目录（Windows：`%LOCALAPPDATA%\Autosorter`），不会写入安装目录：
 
 1. config.ini
 - 监听目录
@@ -124,40 +134,59 @@ Autosorter 使用两类配置：
 - 启动/安装信息
 - 更新源配置
 
+LLM API Key 和私有更新源 access token 不写入 config.json，而是保存在操作系统凭据库中；配置文件只保存 `KEYRING` 标记。
+启用智能分类时，API Key 与待分类文件名会通过 HTTPS 发送给所选服务商；文件内容不会发送。请按服务商隐私政策选择是否启用。
+
+历史数据库为 `autosorter_habits.db`。程序每天创建一次一致性备份，保留最近 3 份，文件名为 `autosorter_habits.db.backup-YYYYMMDD`；数据库升级前还会创建一次 `autosorter_habits.db.pre-v2.bak`。
+
 ### 更新源配置
 
-程序会读取根目录的 [config.json](config.json) 中的 update 段。
-当前已为你配置好 Gitee 更新源：
+程序会读取用户数据目录 config.json 中的 update 段：
 
 ```json
 {
   "update": {
-    "provider": "gitee",
-    "owner": "Upp365",
+    "provider": "github",
+    "owner": "03Wan",
     "repo": "Autosorter",
     "access_token": "",
     "manifest_url": "",
     "asset_name": "Autosorter.exe",
-    "check_timeout_seconds": 12
+    "check_timeout_seconds": 12,
+    "trusted_download_hosts": [
+      "github.com",
+      "api.github.com",
+      "objects.githubusercontent.com",
+      "release-assets.githubusercontent.com"
+    ],
+    "max_package_mb": 200,
+    "signer_subject": "你的 Authenticode 证书主题"
   }
 }
 ```
 
 字段说明：
 
-- provider：更新源类型，当前使用 gitee。
+- provider：更新源类型，当前使用 GitHub Releases。
 - owner：仓库拥有者。
 - repo：仓库名称。
 - access_token：私有仓库时可填写访问令牌。
 - manifest_url：自定义更新清单地址，填写后优先使用该接口。
 - asset_name：发布附件文件名，默认是 Autosorter.exe。
 - check_timeout_seconds：检查更新超时时间。
+- trusted_download_hosts：允许下载清单和安装包的 HTTPS 域名。
+- max_package_mb：更新包大小上限。
+- signer_subject：Windows 数字签名证书主题；未配置时不会自动安装。
+
+程序默认读取 [`03Wan/Autosorter`](https://github.com/03Wan/Autosorter) 的最新 GitHub Release。私有仓库可在系统凭据库中配置 GitHub Personal Access Token；公开仓库无需令牌。
 
 更新检查逻辑：
 
 - 启动后自动检查。
-- 若发现新版本，会弹出提示。
-- 用户确认后会下载更新并重启应用。
+- 若发现新版本，会先验证清单是否包含 SHA-256。
+- 下载地址必须使用 HTTPS 并属于可信域名。
+- 下载后必须同时通过 SHA-256 和 Windows Authenticode 发布者验证。
+- 任一验证失败时，更新包不会执行或替换现有程序。
 
 ## Windows 专属能力
 
@@ -182,31 +211,67 @@ build_win.bat
 打包产物：
 
 - [dist/Autosorter.exe](dist/Autosorter.exe)
+- `dist/Autosorter.exe.sha256`（供更新清单和离线校验使用）
+- `dist/licenses/` 与发行许可文档
+
+构建后先执行结构与完整性验收：
+
+```powershell
+python release_verify.py
+```
+
+正式对外发布前，必须先使用组织的代码签名证书签署 `Autosorter.exe`，再执行严格验收：
+
+```powershell
+$env:AUTOSORTER_SIGNER_SUBJECT='证书中的完整 Subject'
+python release_verify.py --require-signature
+```
+
+严格验收会在签名缺失、无效或 Subject 不是精确匹配时失败。仓库不保存证书、私钥或证书密码。
+
+项目方取得 Windows 代码签名证书后，可使用以下流程完成签名、重算哈希和严格验收：
+
+```powershell
+.\scripts\sign_release.ps1 `
+  -CertificateThumbprint '证书 SHA-1 指纹（40 位十六进制）' `
+  -SignerSubject '证书中的完整 Subject'
+```
+
+该脚本仅使用 Windows 证书存储或 HSM 中已有的私钥；不会把证书、私钥或密码写入仓库。签名失败或验证失败时会停止流程。
+
+签名与严格验收通过后，可使用 GitHub CLI 创建或更新 Release，并上传程序及 SHA-256 文件：
+
+```powershell
+.\scripts\upload_github_release.ps1 -Tag 'v1.5.0'
+```
+
+发布脚本固定使用 [`03Wan/Autosorter`](https://github.com/03Wan/Autosorter)，执行前请先运行 `gh auth login`。
+自动更新接口只读取已发布且非草稿的 Release；首次启用前请至少发布一个包含 `Autosorter.exe` 与 `Autosorter.exe.sha256` 的版本。
 
 ## 测试
 
 ```powershell
-pytest -q
+python -m pytest -q
 ```
 
 ## 常见问题
 
 1. 检查更新时提示未配置更新源
-- 检查根目录是否存在 [config.json](config.json)。
+- 检查用户数据目录是否存在 config.json。
 - 确认 update.owner 和 update.repo 已填写，或者 manifest_url 可访问。
 
-2. 检测到新版本但下载失败
-- 检查 Gitee Release 中的附件名是否与 asset_name 一致。
-- 如果仓库是私有的，请填写 access_token。
-- 如果使用自定义接口，请确保返回 version、download_url、notes。
+2. 检测到新版本但提示安全更新不可用
+- 检查 GitHub Release 中的附件名是否与 asset_name 一致。
+- 自定义清单必须返回 version、download_url、notes 和 sha256。
+- 检查 trusted_download_hosts 与 signer_subject 是否匹配正式发布包。
 
 3. 监听没有触发
 - 检查监听目录是否存在。
 - 检查后缀白名单是否包含目标文件类型。
 - 检查排除规则是否误过滤。
 
-4. Windows 能用，macOS 或 Linux 行为不同
-- 部分系统集成功能依赖桌面环境，托盘显示、自启和回收站行为可能略有差异。
+4. macOS 或 Linux 行为不同
+- 当前正式支持范围为 Windows 10/11；其他平台属于实验性兼容，不承诺回收站撤销和自动更新。
 
 ## 项目结构
 
@@ -227,4 +292,4 @@ Autosorter/
 
 ## 许可证
 
-MIT License
+项目原创源码按 MIT License 提供。官方 PyQt6 可执行文件作为组合发行物按 GPL-3.0-only 分发；每次公开发布必须同步提供对应版本源码，并携带 `dist/licenses/`、`DISTRIBUTION_LICENSE.md` 与第三方许可清单。若无法履行 GPLv3 义务，发布方必须改用有效的 PyQt 商业许可证。

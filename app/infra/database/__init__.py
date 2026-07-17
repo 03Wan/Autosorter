@@ -1,1 +1,0 @@
-"""Infrastructure database package placeholder."""

@@ -2,12 +2,16 @@ import os
 import sys
 import shutil
 import configparser
+import io
 import logging
 
 
 def get_app_data_dir() -> str:
     """返回用户级持久数据目录（用于跨版本保留配置与状态）。"""
-    if sys.platform == "win32":
+    override = os.environ.get("AUTOSORTER_DATA_DIR")
+    if override:
+        path = os.path.abspath(override)
+    elif sys.platform == "win32":
         base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
         path = os.path.join(base, "Autosorter")
     else:
@@ -15,23 +19,29 @@ def get_app_data_dir() -> str:
     os.makedirs(path, exist_ok=True)
     return path
 
+
+def get_user_data_file(name: str) -> str:
+    """Return a user-data path and migrate the legacy colocated file once."""
+    target = os.path.join(get_app_data_dir(), name)
+    legacy_dir = (
+        os.path.dirname(os.path.abspath(sys.executable))
+        if getattr(sys, "frozen", False)
+        else os.path.dirname(os.path.abspath(__file__))
+    )
+    legacy = os.path.join(legacy_dir, name)
+    if os.path.exists(legacy) and not os.path.exists(target):
+        try:
+            shutil.copy2(legacy, target)
+        except Exception as exc:
+            logging.warning("迁移旧用户文件失败 %s: %s", name, exc)
+    return target
+
 def _config_base_dir() -> str:
-    if getattr(sys, "frozen", False):
-        app_dir = get_app_data_dir()
-        # 兼容升级：首次迁移时把旧目录中的 config.ini 带过去，避免重复向导。
-        legacy_dir = os.path.dirname(os.path.abspath(sys.executable))
-        legacy_cfg = os.path.join(legacy_dir, "config.ini")
-        new_cfg = os.path.join(app_dir, "config.ini")
-        if os.path.exists(legacy_cfg) and not os.path.exists(new_cfg):
-            try:
-                shutil.copy2(legacy_cfg, new_cfg)
-            except Exception as e:
-                logging.warning(f"迁移旧配置失败（将继续使用新目录）: {e}")
-        return app_dir
-    return os.path.dirname(os.path.abspath(__file__))
+    get_user_data_file("config.ini")
+    return get_app_data_dir()
 
 
-# config.ini 放在软件同目录下（打包后为 exe 同目录）
+# config.ini 始终放在用户数据目录，避免安装目录只读并支持跨版本保留。
 CONFIG_FILE = os.path.join(_config_base_dir(), "config.ini")
 
 DEFAULT_CONFIG = {
@@ -71,13 +81,25 @@ def load_config() -> configparser.ConfigParser:
     return config
 
 
-def save_config(config: configparser.ConfigParser):
+def atomic_write_text(path: str, content: str) -> None:
+    temp_path = f"{path}.tmp"
+    with open(temp_path, "w", encoding="utf-8", newline="") as stream:
+        stream.write(content)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(temp_path, path)
+
+
+def save_config(config: configparser.ConfigParser) -> bool:
     try:
-        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-            config.write(f)
+        buffer = io.StringIO()
+        config.write(buffer)
+        atomic_write_text(CONFIG_FILE, buffer.getvalue())
         logging.info(f"配置已保存至 {CONFIG_FILE}")
+        return True
     except Exception as e:
         logging.error(f"配置保存失败: {e}")
+        return False
 
 
 def mark_onboarding_done(config: configparser.ConfigParser):

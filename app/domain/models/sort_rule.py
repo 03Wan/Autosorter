@@ -1,1 +1,0 @@
-"""Sort rule model placeholder."""

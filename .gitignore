@@ -31,3 +31,5 @@ Thumbs.db
 # Design verification captures
 design-qa-*.png
 design-qa.md
+.functional_qa/
+rules-*.png

@@ -1,1 +1,0 @@
-"""Animation token definitions placeholder."""

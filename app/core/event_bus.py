@@ -1,1 +1,0 @@
-"""Application event bus placeholder."""

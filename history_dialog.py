@@ -3,14 +3,15 @@ from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QFrame, QTableWidget, QTableWidgetItem, QHeaderView,
     QLineEdit, QComboBox, QMessageBox,
-    QAbstractItemView
+    QAbstractItemView, QWidget
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QPoint
-from PyQt6.QtGui import QGuiApplication, QIcon
+from PyQt6.QtGui import QGuiApplication, QIcon, QPixmap
 
 from ui import (
     get_current_theme,
     get_app_icon_path,
+    get_asset_path,
     FONT_TITLE,
     FONT_SUBTITLE,
     BUTTON_HEIGHT,
@@ -21,7 +22,7 @@ from ui import (
 def _history_stylesheet(theme: dict) -> str:
     return f"""
         QDialog {{
-            background: transparent;
+            background: {theme['bg_color']};
         }}
         QWidget {{
             background: transparent;
@@ -31,13 +32,14 @@ def _history_stylesheet(theme: dict) -> str:
         #rootCard {{
             background-color: {theme['panel_bg'] if 'panel_bg' in theme else theme['bg_color']};
             border: 1px solid {theme['border_color']};
-            border-radius: 18px;
+            border-radius: 10px;
         }}
-        QLabel.title {{
+        QLabel#title {{
             font-size: {FONT_TITLE}px; font-weight: 900;
-            color: {theme['accent']};
+            color: {theme['text_color']};
             background: transparent; border: none;
         }}
+        QLabel#historySubtitle {{ color: {theme['muted_text']}; font-size: 14px; }}
         QTableWidget {{
             background-color: {theme['list_bg']};
             gridline-color: {theme['border_color']};
@@ -84,11 +86,15 @@ def _history_stylesheet(theme: dict) -> str:
             background-color: {theme['list_bg']};
             color: {theme['text_color']};
             border: 1px solid {theme['border_color']};
+            border-radius: 8px;
             selection-background-color: {theme['list_select']};
             selection-color: {theme['text_color']};
             outline: none;
-            padding: 4px;
+            padding: 6px;
+            show-decoration-selected: 1;
         }}
+        QComboBox QAbstractItemView::item {{ min-height: 30px; padding: 7px 10px; border-radius: 5px; }}
+        QComboBox QAbstractItemView::item:hover {{ background-color: {theme['list_hover']}; }}
         QPushButton {{
             background-color: {theme['btn_bg']};
             color: {theme['btn_text']};
@@ -98,6 +104,14 @@ def _history_stylesheet(theme: dict) -> str:
             min-height: {BUTTON_HEIGHT}px;
         }}
         QPushButton:hover {{ background-color: {theme['list_select']}; }}
+        QPushButton:disabled {{
+            background-color: {theme['border_color']};
+            color: {theme['muted_text']};
+            border: 1px solid {theme['border_color']};
+        }}
+        QPushButton#historyPrimary {{ background: {theme['accent']}; color: #FFFFFF; border: none; }}
+        QPushButton#historyPrimary:hover {{ background: {theme['accent_2']}; }}
+        QPushButton#historySecondary {{ background: {theme['btn_cancel_bg']}; color: {theme['btn_cancel_txt']}; border: 1px solid {theme['border_color']}; }}
         QPushButton#btnClose {{
             background-color: {theme['btn_cancel_bg']};
             color: {theme['btn_cancel_txt']};
@@ -146,6 +160,9 @@ def _history_stylesheet(theme: dict) -> str:
             color: #FFFFFF;
             border: 1px solid #E64553;
         }}
+        QWidget#historyEmpty {{ background: {theme['list_bg']}; border: 1px solid {theme['border_color']}; border-radius: 10px; }}
+        QLabel#historyEmptyTitle {{ font-size: 20px; font-weight: 800; color: {theme['text_color']}; }}
+        QLabel#historyEmptyHint {{ color: {theme['muted_text']}; font-size: 14px; }}
     """
 
 class HistoryDialog(QDialog):
@@ -169,6 +186,11 @@ class HistoryDialog(QDialog):
             if btn:
                 # 嵌入到工作台标签页时隐藏窗口级控制按钮。
                 btn.setVisible(not embedded)
+        if hasattr(self, "outer_layout"):
+            margins = (20, 30, 20, 20) if embedded else (10, 10, 10, 10)
+            self.outer_layout.setContentsMargins(*margins)
+        if embedded:
+            self.setMinimumSize(0, 0)
 
     def refresh_theme(self):
         theme = get_current_theme()
@@ -188,7 +210,7 @@ class HistoryDialog(QDialog):
 
     def init_ui(self):
         self.setWindowTitle("Autosorter - 历史记录")
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
         icon_path = get_app_icon_path()
         if icon_path:
             self.setWindowIcon(QIcon(icon_path))
@@ -203,6 +225,7 @@ class HistoryDialog(QDialog):
         self.setStyleSheet(_history_stylesheet(theme))
 
         outer = QVBoxLayout(self)
+        self.outer_layout = outer
         outer.setContentsMargins(10, 10, 10, 10)
         outer.setSpacing(0)
 
@@ -236,10 +259,15 @@ class HistoryDialog(QDialog):
 
         # Header
         hl = QHBoxLayout()
-        title = QLabel("操作历史记录（最近 100 条）")
+        title_group = QVBoxLayout()
+        title_group.setSpacing(4)
+        title = QLabel("历史记录")
         title.setObjectName("title")
-        title.setContentsMargins(0, 0, 0, 10)
-        hl.addWidget(title)
+        subtitle = QLabel("查看最近 100 条整理操作，并在需要时撤销")
+        subtitle.setObjectName("historySubtitle")
+        title_group.addWidget(title)
+        title_group.addWidget(subtitle)
+        hl.addLayout(title_group)
         hl.addStretch()
         self.btn_refresh = QPushButton("刷新")
         self.btn_refresh.setObjectName("btnRefreshCompact")
@@ -255,6 +283,7 @@ class HistoryDialog(QDialog):
         # Filter
         fl = QHBoxLayout()
         self.combo_filter = QComboBox()
+        self.combo_filter.setAccessibleName("历史类型筛选")
         self.combo_filter.addItem("全部类型", "all")
         self.combo_filter.addItem("归类", "move")
         self.combo_filter.addItem("新建归类", "new")
@@ -264,6 +293,7 @@ class HistoryDialog(QDialog):
         self.combo_filter.currentIndexChanged.connect(self.apply_filters)
 
         self.edit_filter = QLineEdit()
+        self.edit_filter.setAccessibleName("历史关键词筛选")
         self.edit_filter.setPlaceholderText("按文件名或路径筛选")
         self.edit_filter.textChanged.connect(self.apply_filters)
 
@@ -273,6 +303,7 @@ class HistoryDialog(QDialog):
 
         # Table
         self.table = QTableWidget()
+        self.table.setAccessibleName("历史记录列表")
         self.table.setColumnCount(4)
         self.table.setHorizontalHeaderLabels(["时间", "原始路径 / 动作", "目标路径", "类型"])
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -290,11 +321,37 @@ class HistoryDialog(QDialog):
         
         body.addWidget(self.table)
 
+        self.empty_state = QWidget()
+        self.empty_state.setObjectName("historyEmpty")
+        empty_layout = QVBoxLayout(self.empty_state)
+        empty_layout.setContentsMargins(24, 28, 24, 28)
+        empty_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        illustration = QLabel()
+        asset = get_asset_path("empty_sorting_illustration.png")
+        if asset:
+            illustration.setPixmap(QPixmap(asset).scaled(
+                430, 210, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+            ))
+        illustration.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_title = QLabel("还没有整理记录")
+        empty_title.setObjectName("historyEmptyTitle")
+        empty_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_hint = QLabel("完成第一次整理后，操作记录会出现在这里，并可随时撤销。")
+        empty_hint.setObjectName("historyEmptyHint")
+        empty_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_layout.addWidget(illustration)
+        empty_layout.addSpacing(2)
+        empty_layout.addWidget(empty_title)
+        empty_layout.addWidget(empty_hint)
+        body.addWidget(self.empty_state, 1)
+
         # Bottom
         bl = QHBoxLayout()
         self.btn_undo_one = QPushButton("撤销选中")
+        self.btn_undo_one.setObjectName("historyPrimary")
         self.btn_undo_one.clicked.connect(self.undo_selected)
         self.btn_undo_multi = QPushButton("撤销全部筛选结果")
+        self.btn_undo_multi.setObjectName("historySecondary")
         self.btn_undo_multi.clicked.connect(self.undo_filtered)
         bl.addWidget(self.btn_undo_one)
         bl.addWidget(self.btn_undo_multi)
@@ -330,6 +387,7 @@ class HistoryDialog(QDialog):
                 or keyword in (h.get("new_path") or "").lower()
                 or keyword in (h.get("ts") or "").lower()
                 or keyword in (h.get("op_type") or "").lower()
+                or keyword in (h.get("error") or "").lower()
             ]
 
         self.table.setRowCount(len(history))
@@ -354,20 +412,36 @@ class HistoryDialog(QDialog):
             
             # 类型映射
             op_map = {
-                'move': '📦 归类',
-                'new': '📁 新建归类',
-                'rename': '✏️ 重命名',
-                'delete': '🗑️ 删除',
-                'undo': '⏪ 撤销'
+                'move': '归类',
+                'new': '新建归类',
+                'rename': '重命名',
+                'delete': '删除',
+                'undo': '撤销'
             }
             raw_type = (row.get('op_type') or "").lower()
             type_text = op_map.get(raw_type, raw_type or "-")
+            if row.get("status") == "undone" or row.get("undone_at"):
+                type_text += "（已撤销）"
+            elif row.get("status") == "failed":
+                type_text += "（失败）"
             type_item = QTableWidgetItem(type_text)
             type_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            if row.get("error"):
+                type_item.setToolTip(f"失败原因：{row['error']}")
             self.table.setItem(i, 3, type_item)
 
         if hasattr(self, "lbl_count"):
             self.lbl_count.setText(f"显示 {len(history)} / {len(self._all_history)}")
+        self.table.setVisible(bool(history))
+        self.empty_state.setVisible(not history)
+        has_undoable = any(
+            (row.get("op_type") or "").lower() in ("move", "new", "rename", "delete")
+            and (row.get("status") or "completed") == "completed"
+            and not row.get("undone_at")
+            for row in history
+        )
+        self.btn_undo_one.setEnabled(has_undoable)
+        self.btn_undo_multi.setEnabled(has_undoable)
 
     def _selected_records(self) -> list[dict]:
         rows = sorted({idx.row() for idx in self.table.selectionModel().selectedRows()})
@@ -401,6 +475,7 @@ class HistoryDialog(QDialog):
             r for r in records
             if (r.get("op_type") or "").lower() in ("move", "new", "rename")
             or (r.get("op_type") or "").lower() == "delete"
+            if (r.get("status") or "completed") == "completed" and not r.get("undone_at")
         ]
         if not undoable:
             themed_information(self, "不可撤销", "当前选中记录不支持撤销（例如撤销记录本身）")
@@ -419,6 +494,7 @@ class HistoryDialog(QDialog):
             r for r in records
             if (r.get("op_type") or "").lower() in ("move", "new", "rename")
             or (r.get("op_type") or "").lower() == "delete"
+            if (r.get("status") or "completed") == "completed" and not r.get("undone_at")
         ]
         if not undoable:
             themed_information(self, "不可撤销", "当前筛选结果不包含可撤销记录")

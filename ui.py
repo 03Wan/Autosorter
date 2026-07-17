@@ -19,6 +19,7 @@ from PyQt6.QtWidgets import (
     QFrame,
     QMessageBox,
     QGraphicsBlurEffect,
+    QStyle,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
@@ -177,16 +178,13 @@ def _themed_message_box(
     if app_icon:
         dlg.setWindowIcon(QIcon(app_icon))
 
-    icon_text = "i"
-    icon_bg = "#1E95E6"
+    icon_pixmap = QApplication.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxInformation).pixmap(30, 30)
     if icon == QMessageBox.Icon.Question:
-        icon_text = "?"
+        icon_pixmap = QApplication.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxQuestion).pixmap(30, 30)
     elif icon == QMessageBox.Icon.Warning:
-        icon_text = "!"
-        icon_bg = "#E58A00"
+        icon_pixmap = QApplication.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxWarning).pixmap(30, 30)
     elif icon == QMessageBox.Icon.Critical:
-        icon_text = "x"
-        icon_bg = "#D64550"
+        icon_pixmap = QApplication.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxCritical).pixmap(30, 30)
 
     root = QVBoxLayout(dlg)
     root.setContentsMargins(14, 10, 14, 10)
@@ -194,21 +192,25 @@ def _themed_message_box(
 
     row = QHBoxLayout()
     row.setSpacing(10)
-    icon_label = QLabel(icon_text)
+    icon_label = QLabel()
+    icon_label.setPixmap(icon_pixmap)
     icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
     icon_label.setFixedSize(34, 34)
-    icon_label.setStyleSheet(
-        f"background:{icon_bg}; color:#FFFFFF; border-radius:17px; font-size:21px; font-weight:700;"
-    )
 
+    copy_layout = QVBoxLayout()
+    copy_layout.setSpacing(4)
+    title_label = QLabel(title)
+    title_label.setStyleSheet(f"color:{theme['text_color']}; font-size:16px; font-weight:700;")
     text_label = QLabel(text)
     text_label.setWordWrap(True)
     text_label.setTextFormat(Qt.TextFormat.PlainText)
-    text_label.setStyleSheet(f"color:{theme['text_color']}; font-size:14px; font-weight:600;")
+    text_label.setStyleSheet(f"color:{theme['muted_text']}; font-size:13px; font-weight:400;")
     text_label.setMaximumWidth(360)
 
     row.addWidget(icon_label, 0, Qt.AlignmentFlag.AlignTop)
-    row.addWidget(text_label, 1)
+    copy_layout.addWidget(title_label)
+    copy_layout.addWidget(text_label)
+    row.addLayout(copy_layout, 1)
     root.addLayout(row)
 
     btn_row = QHBoxLayout()
@@ -220,11 +222,16 @@ def _themed_message_box(
         btn = QPushButton(caption)
         btn.setMinimumSize(84, 30)
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn.setStyleSheet(
-            f"QPushButton{{background:{theme['btn_bg']}; color:{theme['btn_text']}; border:1px solid {theme['border_color']}; border-radius:9px; font-size:13px; font-weight:800; padding:2px 10px;}}"
-            f"QPushButton:hover{{background:{theme['list_select']}; color:{theme['text_color']}; border:2px solid {theme['accent']};}}"
-            f"QPushButton:pressed{{background:{theme['btn_hover']}; border:2px solid {theme['accent_2']};}}"
-        )
+        if is_default:
+            btn.setStyleSheet(
+                f"QPushButton{{background:{theme['accent']}; color:#FFFFFF; border:1px solid {theme['accent']}; border-radius:8px; font-size:13px; font-weight:700; padding:3px 12px;}}"
+                f"QPushButton:hover{{background:{theme['accent_2']};}}"
+            )
+        else:
+            btn.setStyleSheet(
+                f"QPushButton{{background:{theme['btn_bg']}; color:{theme['btn_text']}; border:1px solid {theme['border_color']}; border-radius:8px; font-size:13px; font-weight:600; padding:3px 12px;}}"
+                f"QPushButton:hover{{background:{theme['list_select']}; border-color:{theme['accent']};}}"
+            )
         if is_default:
             btn.setDefault(True)
             btn.setAutoDefault(True)
@@ -331,11 +338,7 @@ def _resource_candidates(icon_name: str) -> list[str]:
     except Exception:
         base_dir = os.path.dirname(os.path.abspath(__file__))
 
-    return [
-        os.path.join(base_dir, "app", "ui", "assets", "icons", "window_controls", icon_name),
-        os.path.join(base_dir, "app", "ui", "assets", "icons", "custom", icon_name),
-        os.path.join(base_dir, icon_name),
-    ]
+    return [os.path.join(base_dir, icon_name)]
 
 
 def get_app_icon_path() -> str:
@@ -343,6 +346,16 @@ def get_app_icon_path() -> str:
         if os.path.exists(p):
             return p
     return ""
+
+
+def get_asset_path(asset_name: str) -> str:
+    """返回源码运行或打包运行时的品牌视觉资源路径。"""
+    try:
+        base_dir = sys._MEIPASS
+    except Exception:
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+    path = os.path.join(base_dir, "assets", asset_name)
+    return path if os.path.exists(path) else ""
 
 
 def load_local_icon(icon_basename: str) -> QIcon:
@@ -645,10 +658,30 @@ def _build_glass_qss(theme: dict) -> str:
             selection-background-color: {theme['list_select']};
         }}
         QComboBox::drop-down {{
+            subcontrol-origin: padding;
+            subcontrol-position: top right;
+            width: 32px;
             border: none;
-            width: 22px;
-            background: transparent;
+            border-left: 1px solid {theme['border_color']};
+            background: {theme['panel_bg']};
+            border-top-right-radius: 9px;
+            border-bottom-right-radius: 9px;
         }}
+        QComboBox::drop-down:hover {{ background: {theme['list_select']}; }}
+        QComboBox::down-arrow {{ width: 10px; height: 10px; }}
+        QComboBox QAbstractItemView {{
+            background-color: {theme['list_bg']};
+            color: {theme['text_color']};
+            border: 1px solid {theme['border_color']};
+            border-radius: 8px;
+            outline: none;
+            padding: 6px;
+            selection-background-color: {theme['list_select']};
+            selection-color: {theme['text_color']};
+            show-decoration-selected: 1;
+        }}
+        QComboBox QAbstractItemView::item {{ min-height: 30px; padding: 7px 10px; border-radius: 5px; }}
+        QComboBox QAbstractItemView::item:hover {{ background-color: {theme['list_hover']}; }}
     """
 
 
@@ -1419,24 +1452,26 @@ class ToastNotification(FramelessGlassWindow):
             self.btn_close.clicked.disconnect()
             self.btn_close.clicked.connect(self._trigger_ignore)
 
-            self.setFixedSize(430, 250 if len(self.file_names) > 1 else 310)
+            self.setFixedSize(430, 230 if len(self.file_names) > 1 else 330)
 
             if len(self.file_names) > 1:
                 title = f"捕获到 {len(self.file_names)} 个新文件"
             else:
-                title = f"发现新文件：{os.path.basename(self.file_names[0])}"
+                title = os.path.basename(self.file_names[0])
 
             self.lbl_title = QLabel(title)
             self.lbl_title.setWordWrap(True)
 
-            self.lbl_sub = QLabel(f"建议归档至：{self.rec_name}")
+            self.lbl_sub = QLabel(f"建议整理到：{self.rec_name}")
             self.lbl_sub.setWordWrap(True)
 
-            self.btn_llm = QPushButton("LLM 推荐归类")
-            self.btn_manual = QPushButton("手动选文件夹")
-            self.btn_delete = QPushButton("一键删除")
+            self.btn_confirm = QPushButton(f"确认整理到 {self.rec_name}")
+            self.btn_confirm.setObjectName("toastPrimary")
+            self.btn_llm = QPushButton("AI 重新建议")
+            self.btn_manual = QPushButton("更换目标文件夹")
+            self.btn_delete = QPushButton("移入回收站")
 
-            for btn in (self.btn_llm, self.btn_manual, self.btn_delete):
+            for btn in (self.btn_confirm, self.btn_llm, self.btn_manual, self.btn_delete):
                 btn.setFixedHeight(BUTTON_HEIGHT)
                 btn.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
                 btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1444,22 +1479,28 @@ class ToastNotification(FramelessGlassWindow):
             self.btn_close.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
             self.btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
 
+            self.btn_confirm.clicked.connect(self.on_confirm_clicked)
             self.btn_llm.clicked.connect(self.on_llm_clicked)
             self.btn_manual.clicked.connect(self.on_manual_clicked)
             self.btn_delete.clicked.connect(self.on_delete_clicked)
 
             if len(self.file_names) > 1:
-                self.lbl_sub.setText(f"检测到 {len(self.file_names)} 个新文件，是否立即批发？")
-                self.btn_llm.setText("立即批发")
+                self.lbl_sub.setText("已加入待整理队列，可在工作台逐项确认")
+                self.btn_confirm.setText("打开待整理工作台")
                 self.btn_manual.hide()
                 self.btn_delete.hide()
+                self.btn_llm.hide()
 
             self.content_layout.addWidget(self.lbl_title)
             self.content_layout.addWidget(self.lbl_sub)
-            self.content_layout.addSpacing(2)
-            self.content_layout.addWidget(self.btn_llm)
-            self.content_layout.addWidget(self.btn_manual)
-            self.content_layout.addWidget(self.btn_delete)
+            self.content_layout.addSpacing(6)
+            self.content_layout.addWidget(self.btn_confirm)
+            secondary_row = QHBoxLayout()
+            secondary_row.setSpacing(8)
+            secondary_row.addWidget(self.btn_manual)
+            secondary_row.addWidget(self.btn_llm)
+            self.content_layout.addLayout(secondary_row)
+            self.content_layout.addWidget(self.btn_delete, 0, Qt.AlignmentFlag.AlignLeft)
         except Exception as exc:
             logging.exception(f"初始化提示卡片失败: {exc}")
 
@@ -1484,8 +1525,8 @@ class ToastNotification(FramelessGlassWindow):
                 f"QPushButton:disabled{{background:rgba(130,138,152,0.55); color:rgba(240,244,250,0.82); border:1px solid rgba(255,255,255,0.18);}}"
             )
             danger_style = (
-                f"QPushButton{{background:{theme['btn_bg']}; color:#D84A57; border:1px solid rgba(216,74,87,0.55); border-radius:10px; padding:10px 12px; font-weight:800;}}"
-                "QPushButton:hover{background:rgba(230,84,97,0.14); color:#C83F4B; border:2px solid rgba(216,74,87,0.75);}"
+                "QPushButton{background:transparent; color:#D84A57; border:none; padding:6px 2px; font-weight:700;}"
+                "QPushButton:hover{color:#B33741; text-decoration:underline;}"
                 "QPushButton:pressed{background:rgba(216,74,87,0.2); color:#B33741; border:2px solid rgba(200,63,75,0.85); padding-top:11px; padding-bottom:9px;}"
                 "QPushButton:disabled{background:rgba(205,120,128,0.65); color:rgba(255,255,255,0.85); border:1px solid rgba(255,255,255,0.2);}"
             )
@@ -1496,6 +1537,10 @@ class ToastNotification(FramelessGlassWindow):
                 "QPushButton#titleBtn_close:disabled{background: rgba(150,70,74,0.75); color: rgba(255,255,255,0.8);}"
             )
 
+            self.btn_confirm.setStyleSheet(
+                f"QPushButton{{background:{theme['accent']};color:#FFFFFF;border:none;border-radius:9px;padding:10px 14px;font-weight:800;}}"
+                f"QPushButton:hover{{background:{theme['accent_2']};}}"
+            )
             self.btn_llm.setStyleSheet(action_style)
             self.btn_manual.setStyleSheet(action_style)
             self.btn_delete.setStyleSheet(danger_style)
@@ -1539,7 +1584,7 @@ class ToastNotification(FramelessGlassWindow):
         self._action_locked = False
         if hasattr(self, "btn_close") and self.btn_close:
             self.btn_close.setEnabled(True)
-        for name in ("btn_llm", "btn_manual", "btn_delete"):
+        for name in ("btn_confirm", "btn_llm", "btn_manual", "btn_delete"):
             btn = getattr(self, name, None)
             if btn:
                 btn.setEnabled(True)
@@ -1549,7 +1594,7 @@ class ToastNotification(FramelessGlassWindow):
         self.auto_close_timer.stop()
         if hasattr(self, "btn_close") and self.btn_close:
             self.btn_close.setEnabled(False)
-        for name in ("btn_llm", "btn_manual", "btn_delete"):
+        for name in ("btn_confirm", "btn_llm", "btn_manual", "btn_delete"):
             b = getattr(self, name, None)
             if b:
                 b.setEnabled(False)
@@ -1573,7 +1618,7 @@ class ToastNotification(FramelessGlassWindow):
 
             if hasattr(self, "btn_close") and self.btn_close:
                 self.btn_close.setEnabled(False)
-            for name in ("btn_llm", "btn_manual", "btn_delete"):
+            for name in ("btn_confirm", "btn_llm", "btn_manual", "btn_delete"):
                 btn = getattr(self, name, None)
                 if btn:
                     btn.setEnabled(False)
@@ -1590,28 +1635,6 @@ class ToastNotification(FramelessGlassWindow):
             if self._action_locked:
                 return
 
-            if len(self.file_names) > 1:
-                files = self._existing_files()
-                if not files:
-                    self.lbl_sub.setText("文件已不存在，可能已被移动或删除")
-                    self.close_with_animation()
-                    return
-                self._lock_action_ui(self.btn_llm, "正在打开批发界面...")
-                self.sig_batch_dispatch.emit(files)
-                self._close_immediately()
-                return
-
-            if self.llm_suggested:
-                files = self._existing_files()
-                if not files:
-                    self.lbl_sub.setText("文件已不存在，可能已被移动或删除")
-                    self.close_with_animation()
-                    return
-                self._lock_action_ui(self.btn_llm, "正在归类...")
-                self.sig_move_to_rec.emit(files, self.rec_path)
-                self._close_immediately()
-                return
-
             files = self._existing_files()
             seed_file = files[0] if files else ""
             if not seed_file:
@@ -1619,11 +1642,30 @@ class ToastNotification(FramelessGlassWindow):
                 self.close_with_animation()
                 return
 
-            self._lock_action_ui(self.btn_llm, "⏳ 正在请求 AI 推荐...")
+            self._lock_action_ui(self.btn_llm, "正在请求 AI 推荐...")
             self.lbl_sub.setText("正在连接模型服务，请稍候...")
             self.sig_llm_request.emit(seed_file)
         except Exception as exc:
             logging.exception(f"LLM 推荐处理失败: {exc}")
+
+    def on_confirm_clicked(self):
+        try:
+            if self._action_locked:
+                return
+            files = self._existing_files()
+            if not files:
+                self.lbl_sub.setText("文件已不存在，可能已被移动或删除")
+                self.close_with_animation()
+                return
+            if len(files) > 1:
+                self._lock_action_ui(self.btn_confirm, "正在打开工作台...")
+                self.sig_batch_dispatch.emit(files)
+            else:
+                self._lock_action_ui(self.btn_confirm, "正在整理...")
+                self.sig_move_to_rec.emit(files, self.rec_path)
+            self._close_immediately()
+        except Exception as exc:
+            logging.exception(f"确认整理失败: {exc}")
 
     def on_manual_clicked(self):
         try:
@@ -1675,17 +1717,18 @@ class ToastNotification(FramelessGlassWindow):
             self.llm_suggested = True
 
             suffix = f"（{source}）" if source else ""
-            self.lbl_sub.setText(f"建议归档至：{self.rec_name}{suffix}")
+            self.lbl_sub.setText(f"建议整理到：{self.rec_name}{suffix}")
 
             self._restore_action_ui()
-            self.btn_llm.setText(f"✅ 确认归类到 [{self.rec_name}]")
+            self.btn_confirm.setText(f"确认整理到 {self.rec_name}")
+            self.btn_llm.setText("AI 重新建议")
         except Exception as exc:
             logging.exception(f"回填推荐失败: {exc}")
 
     def mark_llm_request_failed(self, message: str = "LLM 请求失败，请稍后重试"):
         try:
             self._restore_action_ui()
-            self.btn_llm.setText("LLM 推荐归类")
+            self.btn_llm.setText("AI 重新建议")
             self.lbl_sub.setText(message)
             self.auto_close_timer.start()
         except Exception as exc:
@@ -1729,7 +1772,7 @@ class SuccessToast(FramelessGlassWindow):
             row.setSpacing(14)
             self.lbl = QLabel("已完成归档")
             self.lbl.setWordWrap(True)
-            self.btn_undo = QPushButton("⏪ 撤销")
+            self.btn_undo = QPushButton("撤销")
             self.btn_undo.setFixedHeight(40)
             self.btn_undo.setFixedWidth(130)
             self.btn_undo.clicked.connect(self.on_undo_clicked)

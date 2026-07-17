@@ -1,1 +1,0 @@
-"""Quick cleanup workflow placeholder."""

@@ -2,12 +2,13 @@ import os
 from collections import defaultdict
 from typing import Optional
 
-from PyQt6.QtCore import Qt, QPoint, QSize, QFileInfo
-from PyQt6.QtGui import QIcon
+from PyQt6.QtCore import Qt, QPoint, QSize, QFileInfo, QTimer
+from PyQt6.QtGui import QIcon, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
     QAbstractItemView,
     QComboBox,
+    QCheckBox,
     QDialog,
     QFileDialog,
     QFileIconProvider,
@@ -31,7 +32,8 @@ from PyQt6.QtWidgets import (
 import ui as ui_module
 from history_dialog import HistoryDialog
 from settings_dialog import SettingsDialog
-from ui import get_app_icon_path, themed_information
+from rules_page import RulesPage
+from ui import get_app_icon_path, get_asset_path, themed_information
 
 
 ROLE_PATH = int(Qt.ItemDataRole.UserRole)
@@ -48,6 +50,7 @@ class ModernWorkspaceWindow(QDialog):
         self.settings_panel: Optional[SettingsDialog] = None
         self.history_panel: Optional[HistoryDialog] = None
         self.scan_panel = None
+        self.rules_panel: Optional[RulesPage] = None
         self.current_files: list[str] = []
         self.source_label = "监听目录"
         self._dragging = False
@@ -55,7 +58,11 @@ class ModernWorkspaceWindow(QDialog):
         self._file_icon_provider = QFileIconProvider()
         self._nav_buttons: dict[str, QPushButton] = {}
         self._pages: dict[str, QWidget] = {}
+        self._inspector_detail_widgets: list[QWidget] = []
+        self._populate_generation = 0
         self._build_ui()
+        self._populate_files()
+        self._update_subtitle()
         self.refresh_theme()
         self._center()
 
@@ -64,13 +71,13 @@ class ModernWorkspaceWindow(QDialog):
 
     def _build_ui(self):
         self.setWindowTitle("Autosorter")
-        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
+        self.setWindowFlags(Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setAutoFillBackground(True)
-        self.resize(1440, 960)
-        self.setMinimumSize(1120, 720)
+        self.resize(1440, 900)
+        self.setMinimumSize(1024, 640)
         icon_path = get_app_icon_path()
         if icon_path:
             self.setWindowIcon(QIcon(icon_path))
@@ -90,6 +97,7 @@ class ModernWorkspaceWindow(QDialog):
 
         self.stack = QStackedWidget()
         self.stack.setObjectName("workspaceStack")
+        self.stack.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
         self.stack.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.pending_page = self._build_pending_page()
         self._pages["scan"] = self.pending_page
@@ -123,6 +131,7 @@ class ModernWorkspaceWindow(QDialog):
         self.theme_button.setObjectName("titleToolButton")
         self.theme_button.setIcon(self._icon(QStyle.StandardPixmap.SP_DesktopIcon))
         self.theme_button.setToolTip("切换主题")
+        self.theme_button.setAccessibleName("切换主题")
         self.theme_menu = QMenu(self)
         self.theme_menu.addAction("浅色", lambda: self.controller.set_theme_mode("light"))
         self.theme_menu.addAction("深色", lambda: self.controller.set_theme_mode("dark"))
@@ -131,24 +140,13 @@ class ModernWorkspaceWindow(QDialog):
         self.theme_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         layout.addWidget(self.theme_button)
 
-        for name, icon, callback in (
-            ("minButton", QStyle.StandardPixmap.SP_TitleBarMinButton, self.showMinimized),
-            ("maxButton", QStyle.StandardPixmap.SP_TitleBarMaxButton, self._toggle_max_restore),
-            ("closeButton", QStyle.StandardPixmap.SP_TitleBarCloseButton, self.close),
-        ):
-            button = QToolButton()
-            button.setObjectName(name)
-            button.setIcon(self._icon(icon))
-            button.setIconSize(QSize(16, 16))
-            button.clicked.connect(callback)
-            layout.addWidget(button)
         return bar
 
     def _build_sidebar(self) -> QWidget:
         sidebar = QWidget()
         sidebar.setObjectName("sidebar")
         sidebar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        sidebar.setFixedWidth(232)
+        sidebar.setFixedWidth(216)
         layout = QVBoxLayout(sidebar)
         layout.setContentsMargins(12, 28, 12, 24)
         layout.setSpacing(8)
@@ -183,7 +181,7 @@ class ModernWorkspaceWindow(QDialog):
         status_row.addStretch(1)
         layout.addLayout(status_row)
 
-        undo_hint = QLabel("所有操作均可撤销")
+        undo_hint = QLabel("支持的操作可在历史中撤销")
         undo_hint.setObjectName("sidebarHint")
         layout.addWidget(undo_hint)
         return sidebar
@@ -191,6 +189,7 @@ class ModernWorkspaceWindow(QDialog):
     def _build_pending_page(self) -> QWidget:
         page = QWidget()
         page.setObjectName("pendingPage")
+        page.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
         page.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         layout = QVBoxLayout(page)
         layout.setContentsMargins(16, 41, 16, 0)
@@ -212,6 +211,7 @@ class ModernWorkspaceWindow(QDialog):
         refresh.setObjectName("headerAction")
         refresh.setIcon(self._icon(QStyle.StandardPixmap.SP_BrowserReload))
         refresh.setToolTip("重新扫描默认目录")
+        refresh.setAccessibleName("重新扫描默认目录")
         refresh.clicked.connect(lambda: self.controller.scan_unclassified_files())
         heading_row.addWidget(refresh)
 
@@ -235,6 +235,7 @@ class ModernWorkspaceWindow(QDialog):
     def _build_file_list(self) -> QWidget:
         panel = QFrame()
         panel.setObjectName("contentPanel")
+        panel.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
@@ -249,7 +250,8 @@ class ModernWorkspaceWindow(QDialog):
         self.file_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.file_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.file_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.file_table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.file_table.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.file_table.setAccessibleName("待整理文件列表")
         header = self.file_table.horizontalHeader()
         header.setFixedHeight(56)
         header.setSectionsClickable(True)
@@ -259,10 +261,10 @@ class ModernWorkspaceWindow(QDialog):
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
-        self.file_table.setColumnWidth(0, 270)
-        self.file_table.setColumnWidth(1, 170)
-        self.file_table.setColumnWidth(2, 86)
-        self.file_table.setColumnWidth(4, 44)
+        self.file_table.setColumnWidth(0, 220)
+        self.file_table.setColumnWidth(1, 110)
+        self.file_table.setColumnWidth(2, 70)
+        self.file_table.setColumnWidth(4, 40)
         self.file_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.file_table.itemSelectionChanged.connect(self._update_inspector)
         self.file_table.itemChanged.connect(self._update_batch_summary)
@@ -270,26 +272,52 @@ class ModernWorkspaceWindow(QDialog):
         layout.addWidget(self.file_table)
 
         self.empty_state = QWidget()
+        self.empty_state.setObjectName("emptyState")
         empty_layout = QVBoxLayout(self.empty_state)
+        empty_layout.setContentsMargins(34, 20, 34, 28)
+        empty_layout.setSpacing(4)
         empty_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        empty_icon = QLabel()
-        empty_icon.setPixmap(self._icon(QStyle.StandardPixmap.SP_DirIcon).pixmap(54, 54))
-        empty_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        empty_title = QLabel("这里已经很整洁")
+        empty_illustration = QLabel()
+        empty_illustration.setObjectName("emptyIllustration")
+        asset = get_asset_path("empty_sorting_illustration.png")
+        if asset:
+            pixmap = QPixmap(asset)
+            empty_illustration.setPixmap(
+                pixmap.scaled(420, 200, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            )
+        else:
+            empty_illustration.setPixmap(self._icon(QStyle.StandardPixmap.SP_DirIcon).pixmap(72, 72))
+        empty_illustration.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_title = QLabel("准备好迎接新文件")
         empty_title.setObjectName("emptyTitle")
         empty_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        empty_hint = QLabel("监听到的新文件会出现在这里，也可以立即扫描一个文件夹。")
+        empty_hint = QLabel("扫描文件夹以查找并整理文件，文件将按规则自动分类归档。")
         empty_hint.setObjectName("emptyHint")
         empty_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        empty_scan = QPushButton("立即扫描")
+        empty_scan = QPushButton("开始扫描")
         empty_scan.setObjectName("primaryButton")
-        empty_scan.clicked.connect(lambda: self.controller.scan_unclassified_files())
-        empty_layout.addWidget(empty_icon)
-        empty_layout.addSpacing(10)
+        empty_scan.setIcon(self._icon(QStyle.StandardPixmap.SP_DirOpenIcon))
+        empty_scan.clicked.connect(self.controller.scan_custom_folder)
+        rules_link = QPushButton("查看整理规则")
+        rules_link.setObjectName("linkButton")
+        rules_link.clicked.connect(lambda: self.open_tab("rules"))
+        empty_layout.addWidget(empty_illustration)
+        empty_layout.addSpacing(2)
         empty_layout.addWidget(empty_title)
         empty_layout.addWidget(empty_hint)
-        empty_layout.addSpacing(14)
-        empty_layout.addWidget(empty_scan, 0, Qt.AlignmentFlag.AlignCenter)
+        empty_layout.addSpacing(12)
+        empty_actions = QHBoxLayout()
+        empty_actions.setSpacing(10)
+        empty_actions.addStretch(1)
+        empty_actions.addWidget(empty_scan)
+        empty_actions.addWidget(rules_link)
+        empty_actions.addStretch(1)
+        empty_layout.addLayout(empty_actions)
+        safe_hint = QLabel("✓  支持的操作会写入历史记录")
+        safe_hint.setObjectName("safeHint")
+        safe_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_layout.addSpacing(8)
+        empty_layout.addWidget(safe_hint)
         layout.addWidget(self.empty_state)
         self.empty_state.hide()
         return panel
@@ -298,14 +326,15 @@ class ModernWorkspaceWindow(QDialog):
         panel = QFrame()
         panel.setObjectName("inspectorPanel")
         panel.setFixedWidth(370)
+        panel.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Ignored)
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(22, 20, 22, 20)
         layout.setSpacing(12)
 
         header = QHBoxLayout()
-        title = QLabel("整理预览")
-        title.setObjectName("inspectorTitle")
-        header.addWidget(title)
+        self.inspector_title = QLabel("整理预览")
+        self.inspector_title.setObjectName("inspectorTitle")
+        header.addWidget(self.inspector_title)
         header.addStretch(1)
         layout.addLayout(header)
         divider = QFrame()
@@ -313,32 +342,37 @@ class ModernWorkspaceWindow(QDialog):
         divider.setFrameShape(QFrame.Shape.HLine)
         layout.addWidget(divider)
 
+        self.inspector_details = QWidget()
+        details = QVBoxLayout(self.inspector_details)
+        details.setContentsMargins(0, 0, 0, 0)
+        details.setSpacing(12)
+
         self.preview_name = QLabel("请选择一个文件")
         self.preview_name.setObjectName("previewFileName")
         self.preview_name.setWordWrap(True)
-        layout.addWidget(self.preview_name)
-        layout.addSpacing(8)
+        details.addWidget(self.preview_name)
+        details.addSpacing(8)
 
-        layout.addWidget(self._field_label("当前路径"))
+        details.addWidget(self._field_label("当前路径"))
         self.preview_path = QLabel("—")
         self.preview_path.setObjectName("fieldValue")
         self.preview_path.setWordWrap(True)
-        layout.addWidget(self.preview_path)
+        details.addWidget(self.preview_path)
 
-        layout.addSpacing(8)
-        layout.addWidget(self._field_label("推荐目标位置"))
+        details.addSpacing(8)
+        details.addWidget(self._field_label("推荐目标位置"))
         self.preview_target = QLabel("—")
         self.preview_target.setObjectName("targetValue")
         self.preview_target.setWordWrap(True)
-        layout.addWidget(self.preview_target)
+        details.addWidget(self.preview_target)
 
-        layout.addSpacing(8)
-        layout.addWidget(self._field_label("推荐原因"))
+        details.addSpacing(8)
+        details.addWidget(self._field_label("推荐原因"))
         self.preview_reason = QLabel("等待选择文件")
         self.preview_reason.setObjectName("fieldValue")
-        layout.addWidget(self.preview_reason)
+        details.addWidget(self.preview_reason)
 
-        layout.addWidget(self._field_label("置信度"))
+        details.addWidget(self._field_label("置信度"))
         confidence_row = QHBoxLayout()
         self.preview_confidence_text = QLabel("—")
         self.preview_confidence_text.setObjectName("confidenceText")
@@ -348,18 +382,19 @@ class ModernWorkspaceWindow(QDialog):
         self.preview_confidence.setTextVisible(False)
         confidence_row.addWidget(self.preview_confidence_text)
         confidence_row.addWidget(self.preview_confidence, 1)
-        layout.addLayout(confidence_row)
+        details.addLayout(confidence_row)
 
-        layout.addWidget(self._field_label("选择目标位置"))
+        details.addWidget(self._field_label("选择目标位置"))
         self.target_combo = QComboBox()
         self.target_combo.setObjectName("targetCombo")
+        self.target_combo.setAccessibleName("选择目标文件夹")
         self.target_combo.currentIndexChanged.connect(self._target_combo_changed)
-        layout.addWidget(self.target_combo)
+        details.addWidget(self.target_combo)
         browse = QPushButton("浏览其他文件夹…")
         browse.setObjectName("linkButton")
         browse.clicked.connect(self._browse_target)
-        layout.addWidget(browse, 0, Qt.AlignmentFlag.AlignLeft)
-        layout.addStretch(1)
+        details.addWidget(browse, 0, Qt.AlignmentFlag.AlignLeft)
+        details.addStretch(1)
 
         actions = QHBoxLayout()
         self.defer_button = QPushButton("暂不处理")
@@ -370,7 +405,71 @@ class ModernWorkspaceWindow(QDialog):
         self.confirm_button.clicked.connect(self._confirm_current)
         actions.addWidget(self.defer_button)
         actions.addWidget(self.confirm_button)
-        layout.addLayout(actions)
+        details.addLayout(actions)
+        layout.addWidget(self.inspector_details, 1)
+
+        self.automation_helper = QWidget()
+        helper = QVBoxLayout(self.automation_helper)
+        helper.setContentsMargins(0, 4, 0, 0)
+        helper.setSpacing(12)
+        lead = QLabel("文件在后台安静流转，你随时掌控每一步。")
+        lead.setObjectName("helperLead")
+        lead.setWordWrap(True)
+        helper.addWidget(lead)
+        stats = QHBoxLayout()
+        stats.setSpacing(8)
+        configured_rules = self.controller.runtime_config.get("rules", [])
+        enabled_rules = sum(1 for rule in configured_rules if rule.get("enabled", True))
+        for value, caption, tone in (
+            (str(len(self.controller.watch_dirs)), "监控文件夹", "blue"),
+            (str(enabled_rules), "已启用规则", "lavender"),
+            ("暂无", "最近整理", "mint"),
+        ):
+            card = QFrame()
+            card.setObjectName("statusCard")
+            card.setProperty("tone", tone)
+            card_layout = QVBoxLayout(card)
+            card_layout.setContentsMargins(10, 12, 10, 10)
+            value_label = QLabel(value)
+            value_label.setObjectName("statusValue")
+            caption_label = QLabel(caption)
+            caption_label.setObjectName("statusCaption")
+            card_layout.addWidget(value_label)
+            card_layout.addWidget(caption_label)
+            stats.addWidget(card, 1)
+        helper.addLayout(stats)
+        helper.addSpacing(4)
+        prompt_row = QFrame()
+        prompt_row.setObjectName("promptRow")
+        prompt_layout = QHBoxLayout(prompt_row)
+        prompt_layout.setContentsMargins(12, 10, 12, 10)
+        prompt_text = QLabel("新文件到达时提示我")
+        prompt_text.setObjectName("promptText")
+        self.arrival_prompt = QCheckBox()
+        self.arrival_prompt.setChecked(True)
+        self.arrival_prompt.setAccessibleName("新文件到达时提示我")
+        prompt_layout.addWidget(prompt_text)
+        prompt_layout.addStretch(1)
+        prompt_layout.addWidget(self.arrival_prompt)
+        helper.addWidget(prompt_row)
+        undo_card = QFrame()
+        undo_card.setObjectName("undoCard")
+        undo_layout = QVBoxLayout(undo_card)
+        undo_layout.setContentsMargins(14, 12, 14, 12)
+        undo_title = QLabel("↶  支持撤销的操作会保留记录")
+        undo_title.setObjectName("undoTitle")
+        undo_copy = QLabel("历史记录会保留最近 100 次操作，需要时可一键恢复。")
+        undo_copy.setObjectName("undoCopy")
+        undo_copy.setWordWrap(True)
+        undo_layout.addWidget(undo_title)
+        undo_layout.addWidget(undo_copy)
+        helper.addWidget(undo_card)
+        history_link = QPushButton("查看历史记录")
+        history_link.setObjectName("linkButton")
+        history_link.clicked.connect(lambda: self.open_tab("history"))
+        helper.addWidget(history_link, 0, Qt.AlignmentFlag.AlignLeft)
+        helper.addStretch(1)
+        layout.addWidget(self.automation_helper, 1)
         return panel
 
     def _field_label(self, text: str) -> QLabel:
@@ -387,7 +486,7 @@ class ModernWorkspaceWindow(QDialog):
         self.batch_summary = QLabel("尚未选择文件")
         self.batch_summary.setObjectName("batchSummary")
         layout.addWidget(self.batch_summary)
-        reversible = QLabel("所有操作均可撤销")
+        reversible = QLabel("支持的操作会写入历史记录")
         reversible.setObjectName("batchHint")
         layout.addWidget(reversible)
         layout.addStretch(1)
@@ -410,52 +509,73 @@ class ModernWorkspaceWindow(QDialog):
         return "—"
 
     def _populate_files(self):
-        self.file_table.blockSignals(True)
-        self.file_table.setRowCount(0)
-        for path in self.current_files:
-            if not path:
-                continue
-            row = self.file_table.rowCount()
-            self.file_table.insertRow(row)
-            target, target_name, weak = self.controller.executor.get_recommendation_with_confidence(path)
+        self._populate_generation += 1
+        generation = self._populate_generation
+        paths = [path for path in self.current_files if path]
+        self.file_table.clearContents()
+        self.file_table.setRowCount(len(paths))
+        self.file_table.setVisible(bool(paths))
+        self.empty_state.setVisible(not paths)
+        self.batch_button.setEnabled(False)
+        self.defer_button.setEnabled(False)
+        self.confirm_button.setEnabled(False)
+        self.batch_summary.setText(f"正在加载 {len(paths)} 个文件…" if paths else "尚未选择文件")
 
-            file_item = QTableWidgetItem(self._file_icon_provider.icon(QFileInfo(path)), os.path.basename(path))
-            file_item.setFlags(file_item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            file_item.setCheckState(Qt.CheckState.Checked)
-            file_item.setData(ROLE_PATH, path)
-            file_item.setData(ROLE_TARGET, target)
-            file_item.setData(ROLE_TARGET_NAME, target_name)
-            file_item.setToolTip(path)
-            self.file_table.setItem(row, 0, file_item)
+        def _populate_chunk(start: int = 0):
+            if generation != self._populate_generation:
+                return
+            end = min(start + 50, len(paths))
+            self.file_table.blockSignals(True)
+            self.file_table.setUpdatesEnabled(False)
+            try:
+                for row in range(start, end):
+                    path = paths[row]
+                    target, target_name, weak = self.controller.executor.get_recommendation_with_confidence(path)
 
-            source_dir = os.path.dirname(path)
-            source_item = QTableWidgetItem(os.path.basename(source_dir) or source_dir or "—")
-            source_item.setToolTip(os.path.dirname(path))
-            self.file_table.setItem(row, 1, source_item)
-            self.file_table.setItem(row, 2, QTableWidgetItem(self._format_size(path)))
+                    file_item = QTableWidgetItem(self._file_icon_provider.icon(QFileInfo(path)), os.path.basename(path))
+                    file_item.setFlags(file_item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                    file_item.setCheckState(Qt.CheckState.Checked)
+                    file_item.setData(ROLE_PATH, path)
+                    file_item.setData(ROLE_TARGET, target)
+                    file_item.setData(ROLE_TARGET_NAME, target_name)
+                    file_item.setToolTip(path)
+                    self.file_table.setItem(row, 0, file_item)
 
-            target_item = QTableWidgetItem(self._icon(QStyle.StandardPixmap.SP_DirIcon), target_name)
-            target_item.setData(ROLE_TARGET, target)
-            self.file_table.setItem(row, 3, target_item)
-            self.file_table.setCellWidget(row, 3, self._target_chip(target_name, weak))
+                    source_dir = os.path.dirname(path)
+                    source_item = QTableWidgetItem(os.path.basename(source_dir) or source_dir or "—")
+                    source_item.setToolTip(source_dir)
+                    self.file_table.setItem(row, 1, source_item)
+                    self.file_table.setItem(row, 2, QTableWidgetItem(self._format_size(path)))
 
-            menu_item = QTableWidgetItem("•••")
-            menu_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            self.file_table.setItem(row, 4, menu_item)
+                    target_item = QTableWidgetItem(self._icon(QStyle.StandardPixmap.SP_DirIcon), target_name)
+                    target_item.setData(ROLE_TARGET, target)
+                    self.file_table.setItem(row, 3, target_item)
+                    self.file_table.setCellWidget(row, 3, self._target_chip(target_name, weak))
 
-        self.file_table.blockSignals(False)
-        has_files = self.file_table.rowCount() > 0
-        self.file_table.horizontalHeaderItem(0).setText(f"全选（{self.file_table.rowCount()} 个）")
-        self.file_table.setVisible(has_files)
-        self.empty_state.setVisible(not has_files)
-        self.batch_button.setEnabled(has_files)
-        self.defer_button.setEnabled(has_files)
-        self.confirm_button.setEnabled(has_files)
-        if has_files:
-            self.file_table.selectRow(0)
-        else:
-            self._clear_inspector()
-        self._update_batch_summary()
+                    menu_item = QTableWidgetItem("•••")
+                    menu_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                    self.file_table.setItem(row, 4, menu_item)
+            finally:
+                self.file_table.setUpdatesEnabled(True)
+                self.file_table.blockSignals(False)
+                self.file_table.viewport().update()
+
+            if end < len(paths):
+                QTimer.singleShot(0, lambda: _populate_chunk(end))
+                return
+
+            has_files = bool(paths)
+            self.file_table.horizontalHeaderItem(0).setText(f"全选（{len(paths)} 个）")
+            self.batch_button.setEnabled(has_files)
+            self.defer_button.setEnabled(has_files)
+            self.confirm_button.setEnabled(has_files)
+            if has_files:
+                self.file_table.selectRow(0)
+            else:
+                self._clear_inspector()
+            self._update_batch_summary()
+
+        _populate_chunk()
 
     def _header_clicked(self, section: int):
         if section != 0 or self.file_table.rowCount() == 0:
@@ -493,20 +613,27 @@ class ModernWorkspaceWindow(QDialog):
         if row < 0:
             self._clear_inspector()
             return
+        self.inspector_title.setText("整理预览")
+        self.inspector_details.show()
+        self.automation_helper.hide()
         item = self.file_table.item(row, 0)
         path = item.data(ROLE_PATH)
         target = item.data(ROLE_TARGET)
         target_name = item.data(ROLE_TARGET_NAME)
-        _, top_hit, total_hit = self.controller.executor.db.get_recommendation_stats(path)
-        confidence = int(round((top_hit / total_hit) * 100)) if total_hit else 72
-        reason = f"根据 {total_hit} 次历史操作" if total_hit else "根据文件类型与本地规则"
+        details = self.controller.executor.get_recommendation_details(path)
+        confidence = details.get("confidence")
+        reason = details.get("reason") or "暂无推荐依据"
 
         self.preview_name.setText(os.path.basename(path))
         self.preview_path.setText(path)
         self.preview_target.setText(target)
         self.preview_reason.setText(reason)
-        self.preview_confidence_text.setText(f"{confidence}%")
-        self.preview_confidence.setValue(confidence)
+        if confidence is None:
+            self.preview_confidence_text.setText("暂无可靠数据")
+            self.preview_confidence.setValue(0)
+        else:
+            self.preview_confidence_text.setText(f"{confidence}%")
+            self.preview_confidence.setValue(int(confidence))
 
         candidates = [(target_name, target)]
         for name in self.controller.executor.get_llm_folder_candidates()[:8]:
@@ -520,6 +647,9 @@ class ModernWorkspaceWindow(QDialog):
         self.target_combo.blockSignals(False)
 
     def _clear_inspector(self):
+        self.inspector_title.setText("自动化状态")
+        self.inspector_details.hide()
+        self.automation_helper.show()
         self.preview_name.setText("请选择一个文件")
         self.preview_path.setText("—")
         self.preview_target.setText("—")
@@ -596,19 +726,26 @@ class ModernWorkspaceWindow(QDialog):
             buckets[item.data(ROLE_TARGET)].append(item.data(ROLE_PATH))
 
         moved_paths: list[str] = []
+        failed_count = 0
         for target, paths in buckets.items():
-            existing = [path for path in paths if os.path.exists(path)]
-            if existing and self.controller.executor.move_files(existing, target, action_type="move"):
-                moved_paths.extend(path for path in existing if not os.path.exists(path))
+            if paths and self.controller.executor.move_files(paths, target, action_type="move"):
+                moved_paths.extend(self.controller.executor.last_move_result.succeeded)
+            failed_count += len(self.controller.executor.last_move_result.failed)
         if moved_paths:
             self.controller.show_success_toast()
-            self.controller.tray_icon.showMessage("整理完成", f"已整理 {len(moved_paths)} 个文件")
+            summary = f"已整理 {len(moved_paths)} 个文件"
+            if failed_count:
+                summary += f"，{failed_count} 个失败并保留在原位置"
+            self.controller.tray_icon.showMessage("整理完成" if not failed_count else "部分整理完成", summary)
             self._remove_paths(moved_paths)
+        elif failed_count:
+            self.controller.tray_icon.showMessage("整理失败", f"{failed_count} 个文件未能移动，均保留在原位置")
 
     def _handle_table_click(self, row: int, column: int):
         if column != 4:
             return
         menu = QMenu(self)
+        menu.setStyleSheet(self.theme_menu.styleSheet())
         menu.addAction("选择目标文件夹", self._browse_target)
         menu.addAction("暂不处理", self._defer_current)
         menu.addAction("移入回收站", self._delete_current)
@@ -677,6 +814,17 @@ class ModernWorkspaceWindow(QDialog):
             self.stack.addWidget(self.settings_panel)
         return self.settings_panel
 
+    def _ensure_rules_page(self) -> QWidget:
+        if self.rules_panel is None:
+            saved_rules = self.controller.runtime_config.get("rules")
+            if not isinstance(saved_rules, list):
+                saved_rules = None
+            self.rules_panel = RulesPage(saved_rules, self)
+            self.rules_panel.sig_rules_changed.connect(self.controller.on_rules_changed)
+            self._pages["rules"] = self.rules_panel
+            self.stack.addWidget(self.rules_panel)
+        return self.rules_panel
+
     def open_all_tabs(self, current: str = "scan"):
         self.open_tab(current)
 
@@ -687,8 +835,7 @@ class ModernWorkspaceWindow(QDialog):
         elif key == "settings":
             page = self._ensure_settings_page()
         elif key == "rules":
-            page = self._ensure_settings_page()
-            key = "settings"
+            page = self._ensure_rules_page()
         else:
             page = self.pending_page
         self.stack.setCurrentWidget(page)
@@ -727,8 +874,15 @@ class ModernWorkspaceWindow(QDialog):
 
     def _stylesheet(self, c: dict[str, str]) -> str:
         return f"""
-        QDialog, QWidget#body, QWidget#pendingPage, QStackedWidget#workspaceStack {{ background: {c['window']}; color: {c['text']}; }}
+        QDialog, QWidget#body, QWidget#pendingPage, QWidget#rulesPage, QStackedWidget#workspaceStack {{ background: {c['window']}; color: {c['text']}; }}
         QWidget {{ font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI"; font-size: 14px; color: {c['text']}; }}
+        QMenu {{
+            background: {c['surface']}; color: {c['text']}; border: 1px solid {c['border']};
+            padding: 6px; border-radius: 8px;
+        }}
+        QMenu::item {{ padding: 8px 20px; border-radius: 6px; }}
+        QMenu::item:selected {{ background: {c['blue_soft']}; color: {c['text']}; }}
+        QMenu::item:disabled {{ color: {c['muted']}; }}
         QWidget#titleBar {{ background: {c['titlebar']}; border-bottom: 1px solid {c['border']}; }}
         QLabel#brandTitle {{ font-size: 19px; font-weight: 700; }}
         QToolButton#titleToolButton, QToolButton#minButton, QToolButton#maxButton, QToolButton#closeButton {{
@@ -762,7 +916,21 @@ class ModernWorkspaceWindow(QDialog):
         QLabel#targetChip[tone="warning"] {{ color: #A46600; background: #FFF4D6; }}
         QLabel#emptyTitle {{ font-size: 20px; font-weight: 700; }}
         QLabel#emptyHint {{ color: {c['muted']}; }}
+        QLabel#safeHint {{ color: {c['green']}; font-size: 12px; font-weight: 650; }}
         QLabel#inspectorTitle {{ font-size: 18px; font-weight: 700; }}
+        QLabel#helperLead {{ color: {c['muted']}; font-size: 13px; line-height: 1.5; }}
+        QFrame#statusCard {{ border: none; border-radius: 9px; background: {c['blue_soft']}; }}
+        QFrame#statusCard[tone="lavender"] {{ background: {'#292647' if c['window'] == '#111827' else '#F0ECFF'}; }}
+        QFrame#statusCard[tone="mint"] {{ background: {c['green_soft']}; }}
+        QLabel#statusValue {{ font-size: 18px; font-weight: 800; color: {c['blue']}; }}
+        QLabel#statusCaption {{ font-size: 10px; color: {c['muted']}; }}
+        QFrame#promptRow {{ background: {c['surface_alt']}; border: 1px solid {c['border']}; border-radius: 9px; }}
+        QLabel#promptText {{ font-size: 13px; font-weight: 650; }}
+        QCheckBox::indicator {{ width: 34px; height: 18px; border-radius: 9px; background: {c['border']}; }}
+        QCheckBox::indicator:checked {{ background: {c['blue']}; }}
+        QFrame#undoCard {{ background: {'#252B43' if c['window'] == '#111827' else '#F4F0FF'}; border: 1px solid {'#494B73' if c['window'] == '#111827' else '#E5DCFF'}; border-radius: 9px; }}
+        QLabel#undoTitle {{ color: {'#C4B5FD' if c['window'] == '#111827' else '#6845D6'}; font-weight: 750; }}
+        QLabel#undoCopy {{ color: {c['muted']}; font-size: 12px; }}
         QFrame#divider {{ background: {c['border']}; border: none; max-height: 1px; }}
         QLabel#previewFileName {{ font-size: 16px; font-weight: 700; }}
         QLabel#fieldLabel {{ color: {c['muted']}; font-size: 13px; margin-top: 4px; }}
@@ -771,20 +939,94 @@ class ModernWorkspaceWindow(QDialog):
         QLabel#confidenceText {{ color: {c['blue']}; font-weight: 700; min-width: 40px; }}
         QProgressBar {{ min-height: 6px; max-height: 6px; border: none; border-radius: 3px; background: {c['border']}; }}
         QProgressBar::chunk {{ background: {c['blue']}; border-radius: 3px; }}
-        QComboBox#targetCombo {{ min-height: 40px; padding: 0 12px; border: 1px solid {c['border']}; border-radius: 7px; background: {c['surface']}; }}
-        QComboBox#targetCombo::drop-down {{ border: none; width: 28px; }}
-        QComboBox QAbstractItemView {{ background: {c['surface']}; color: {c['text']}; border: 1px solid {c['border']}; selection-background-color: {c['blue_soft']}; }}
+        QComboBox#targetCombo {{ min-height: 40px; padding: 0 42px 0 12px; border: 1px solid {c['border']}; border-radius: 8px; background: {c['surface']}; }}
+        QComboBox::drop-down {{
+            subcontrol-origin: padding; subcontrol-position: top right; width: 34px;
+            background: {c['surface_alt']}; border: none; border-left: 1px solid {c['border']};
+            border-top-right-radius: 7px; border-bottom-right-radius: 7px;
+        }}
+        QComboBox::drop-down:hover {{ background: {c['blue_soft']}; }}
+        QComboBox::down-arrow {{ width: 10px; height: 10px; }}
+        QComboBox QAbstractItemView {{
+            background-color: {c['surface']}; color: {c['text']}; border: 1px solid {c['border']};
+            border-radius: 8px; selection-background-color: {c['blue_soft']}; selection-color: {c['text']};
+            outline: none; padding: 6px; show-decoration-selected: 1;
+        }}
+        QComboBox QAbstractItemView::item {{ min-height: 30px; padding: 6px 10px; border-radius: 5px; }}
+        QComboBox QAbstractItemView::item:hover {{ background-color: {c['surface_alt']}; }}
+        QComboBox QAbstractItemView::item:selected {{ background-color: {c['blue_soft']}; color: {c['text']}; }}
         QPushButton#primaryButton, QPushButton#batchPrimaryButton {{ background: {c['blue']}; color: white; border: none; border-radius: 8px; min-height: 42px; padding: 0 20px; font-weight: 700; }}
         QPushButton#primaryButton:hover, QPushButton#batchPrimaryButton:hover {{ background: #075ECF; }}
         QPushButton#primaryButton:disabled, QPushButton#batchPrimaryButton:disabled {{ background: {c['border']}; color: {c['muted']}; }}
         QPushButton#secondaryButton {{ background: {c['surface']}; color: {c['text']}; border: 1px solid {c['border']}; border-radius: 8px; min-height: 40px; padding: 0 16px; }}
         QPushButton#secondaryButton:hover {{ background: {c['blue_soft']}; border-color: {c['blue']}; }}
+        QPushButton#dangerButton {{ background: transparent; color: {c['danger']}; border: 1px solid {c['danger']}; border-radius: 8px; min-height: 40px; padding: 0 14px; font-weight: 650; }}
+        QPushButton#dangerButton:hover {{ background: {c['danger']}; color: white; }}
+        QPushButton#dangerButton:disabled {{ color: {c['muted']}; border-color: {c['border']}; background: transparent; }}
         QPushButton#linkButton {{ background: transparent; color: {c['blue']}; border: none; padding: 4px 0; }}
         QPushButton#linkButton:hover {{ text-decoration: underline; }}
         QFrame#batchBar {{ background: {c['surface']}; border: 1px solid {c['border']}; border-bottom: none; border-top-left-radius: 10px; border-top-right-radius: 10px; }}
         QLabel#batchSummary {{ font-size: 15px; font-weight: 600; }}
         QLabel#batchHint {{ color: {c['muted']}; font-size: 13px; margin-left: 12px; }}
         QPushButton#batchPrimaryButton {{ min-width: 350px; min-height: 54px; font-size: 16px; }}
+        QFrame#rulesListPanel, QFrame#ruleEditorPanel, QFrame#ruleInspectorPanel {{
+            background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 14px;
+        }}
+        QScrollArea#rulesWorkspaceScroll {{ background: transparent; border: none; }}
+        QScrollArea#rulesWorkspaceScroll > QWidget > QWidget {{ background: transparent; }}
+        QFrame#ruleSummaryCard {{ background: {c['blue_soft']}; border: 1px solid transparent; border-radius: 10px; min-width: 132px; }}
+        QFrame#ruleSummaryCard[tone="mint"] {{ background: {c['green_soft']}; }}
+        QFrame#ruleSummaryCard[tone="lavender"] {{ background: {'#292647' if c['window'] == '#111827' else '#F1ECFF'}; }}
+        QFrame#ruleSummaryCard[tone="cyan"] {{ background: {'#173544' if c['window'] == '#111827' else '#E9F8FF'}; }}
+        QLabel#ruleSummaryValue {{ color: {c['blue']}; font-size: 18px; font-weight: 800; }}
+        QLabel#ruleSummaryCaption {{ color: {c['muted']}; font-size: 11px; }}
+        QFrame#ruleHero {{ background: {c['surface_alt']}; border: 1px solid {c['border']}; border-radius: 10px; }}
+        QLabel#ruleEyebrow {{ color: {c['muted']}; font-size: 11px; }}
+        QLabel#groupBadge {{ color: {c['blue']}; font-size: 14px; font-weight: 750; }}
+        QLabel#stepBadge {{ background: {c['blue']}; color: white; border-radius: 12px; font-size: 12px; font-weight: 800; }}
+        QLabel#stepTitle {{ font-size: 14px; font-weight: 750; }}
+        QLabel#stepDescription {{ color: {c['muted']}; font-size: 11px; }}
+        QFrame#ruleHealthCard {{ background: {c['green_soft']}; border: 1px solid {'#285544' if c['window'] == '#111827' else '#CDEEDD'}; border-radius: 10px; }}
+        QLabel#healthTitle {{ color: {c['green']}; font-size: 13px; font-weight: 750; }}
+        QLabel#healthCopy {{ color: {c['muted']}; font-size: 11px; }}
+        QWidget#metricItem {{ background: transparent; border-right: 1px solid {c['border']}; }}
+        QLabel#sectionTitle {{ font-size: 18px; font-weight: 700; }}
+        QLabel#captionLabel {{ color: {c['muted']}; font-size: 13px; font-weight: 600; margin-top: 6px; }}
+        QLabel#panelHint, QLabel#metricCaption {{ color: {c['muted']}; font-size: 12px; }}
+        QLabel#successHint {{ color: {c['green']}; font-size: 13px; font-weight: 650; }}
+        QLabel#metricValue {{ color: {c['blue']}; font-size: 17px; font-weight: 700; }}
+        QLabel#detailText {{ color: {c['muted']}; line-height: 1.6; }}
+        QLineEdit#searchField, QLineEdit#ruleName, QFrame#ruleBlock QLineEdit, QFrame#ruleBlock QComboBox,
+        QFrame#ruleGroupBlock QLineEdit, QFrame#ruleGroupBlock QComboBox, QFrame#ruleGroupBlock QSpinBox,
+        QFrame#rulesListPanel QComboBox {{
+            min-height: 42px; padding: 0 12px; background: {c['surface']}; color: {c['text']};
+            border: 1px solid {c['border']}; border-radius: 8px;
+        }}
+        QFrame#ruleBlock QComboBox, QFrame#ruleGroupBlock QComboBox, QFrame#rulesListPanel QComboBox {{
+            padding: 0 42px 0 12px;
+        }}
+        QLineEdit#searchField:focus, QLineEdit#ruleName:focus, QFrame#ruleBlock QLineEdit:focus,
+        QFrame#ruleBlock QComboBox:focus, QFrame#ruleGroupBlock QLineEdit:focus, QFrame#ruleGroupBlock QComboBox:focus,
+        QFrame#ruleGroupBlock QSpinBox:focus, QFrame#rulesListPanel QComboBox:focus {{ border-color: {c['blue']}; }}
+        QComboBox#ruleFilter {{ min-width: 96px; }}
+        QFrame#ruleBlock, QFrame#ruleGroupBlock {{ background: {c['surface_alt']}; border: 1px solid {c['border']}; border-radius: 11px; }}
+        QLabel#andBadge {{ color: {c['muted']}; background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 6px; font-weight: 700; }}
+        QToolButton#removeRulePart {{ background: transparent; border: none; padding: 4px; }}
+        QToolButton#removeRulePart:hover {{ background: {c['blue_soft']}; border-radius: 5px; }}
+        QToolButton#rulesMoreButton {{ min-height: 40px; padding: 0 10px; background: transparent; color: {c['muted']}; border: none; }}
+        QToolButton#rulesMoreButton:hover {{ background: {c['blue_soft']}; color: {c['blue']}; border-radius: 7px; }}
+        QTableWidget#ruleTable {{ background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 8px; selection-background-color: {c['blue_soft']}; selection-color: {c['text']}; }}
+        QTableWidget#ruleTable::item {{ border-bottom: 1px solid {c['border']}; padding: 10px 7px; }}
+        QTableWidget#ruleTable::item:selected {{ color: {c['text']}; }}
+        QFrame#previewRow {{ border-bottom: 1px solid {c['border']}; }}
+        QLabel#previewName {{ font-size: 13px; font-weight: 600; }}
+        QLabel#matchBadge {{ color: {c['green']}; background: {c['green_soft']}; border-radius: 6px; padding: 4px 7px; font-size: 11px; }}
+        QCheckBox#ruleSwitch {{ spacing: 6px; }}
+        QCheckBox#ruleSwitch::indicator {{ width: 34px; height: 18px; border-radius: 9px; background: {c['border']}; }}
+        QCheckBox#ruleSwitch::indicator:checked {{ background: {c['blue']}; }}
+        QFrame#ruleEditorPanel QPushButton#secondaryButton {{ min-width: 112px; }}
+        QFrame#ruleEditorPanel QPushButton#dangerButton {{ min-width: 104px; }}
+        QFrame#ruleEditorPanel QPushButton#primaryButton {{ min-width: 210px; }}
         """
 
     def _center(self):
@@ -792,6 +1034,11 @@ class ModernWorkspaceWindow(QDialog):
         if not screen:
             return
         geo = screen.availableGeometry()
+        if self.width() > geo.width() or self.height() > geo.height():
+            self.resize(
+                max(self.minimumWidth(), min(self.width(), geo.width())),
+                max(self.minimumHeight(), min(self.height(), geo.height())),
+            )
         self.move(geo.center() - self.rect().center())
 
     def _toggle_max_restore(self):
